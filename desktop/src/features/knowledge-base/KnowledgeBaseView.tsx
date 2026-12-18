@@ -288,8 +288,12 @@ export function KnowledgeBaseView() {
 
         {/* RAG Search Playground */}
         <div className="card stack-md">
-          <div className="card-header" style={{ marginBottom: 0 }}>
-            <h3 className="card-title">ChromaDB &amp; Grounded Retrieval Search</h3>
+          <div className="stack-sm" style={{ gap: 2 }}>
+            <h3 className="card-title">Knowledge Search (Test What AI Retrieves)</h3>
+            <div className="muted" style={{ fontSize: 11.5 }}>
+              Test which chunks from your uploaded Resume, Job Description, and Project Knowledge
+              match any skill or topic in ChromaDB.
+            </div>
           </div>
           <form onSubmit={(e) => void handleSearch(e)} className="row">
             <input
@@ -304,7 +308,13 @@ export function KnowledgeBaseView() {
           </form>
 
           <div className="stack-sm">
-            {searchHits.map((hit) => (
+            {searchHits.length === 0 ? (
+              <div className="muted" style={{ fontSize: 12 }}>
+                Enter any topic or skill above to inspect matching chunks and similarity scores from
+                your local ChromaDB knowledge index.
+              </div>
+            ) : (
+              searchHits.map((hit) => (
               <div
                 key={hit.chunk_id}
                 style={{
@@ -324,7 +334,8 @@ export function KnowledgeBaseView() {
                   {hit.content.slice(0, 260)}...
                 </div>
               </div>
-            ))}
+              ))
+            )}
           </div>
         </div>
       </div>

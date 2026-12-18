@@ -6,7 +6,6 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import select
 
 from app.api.knowledge import router as knowledge_router
 from app.api.sessions import router as sessions_router
@@ -18,7 +17,6 @@ from app.database.migrations import run_migrations
 from app.database.seed import seed_initial_data
 from app.database.session import SessionLocal, check_database_health
 from app.llm.openai_client import get_runtime_openai_api_key
-from app.models.entities import KnowledgeDocument
 from app.schemas.settings import HealthResponse
 from app.sessions.manager import services
 
@@ -32,19 +30,6 @@ async def lifespan(_app: FastAPI):
     db = SessionLocal()
     try:
         seed_initial_data(db)
-        # Seed verified resume profile from knowledge/resume/*.md if no resume doc exists yet
-        has_resume = db.scalar(
-            select(KnowledgeDocument.id).where(KnowledgeDocument.doc_category == "resume").limit(1)
-        )
-        if not has_resume:
-            resume_dir = settings.knowledge_dir / "resume"
-            for md_file in sorted(resume_dir.glob("*.md")):
-                await services.knowledge.ingest_local_path(
-                    db=db,
-                    file_path=md_file,
-                    doc_category="resume",
-                    title="Candidate Verified Profile",
-                )
     finally:
         db.close()
     logger.info("Interview Copilot backend ready on http://%s:%s", settings.backend_host, settings.backend_port)
