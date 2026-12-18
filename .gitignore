@@ -37,6 +37,7 @@ desktop/.env
 # Local user data & uploaded knowledge (privacy: keep local data untracked)
 local_data/*
 !local_data/.gitkeep
+backend/local_data/
 knowledge/resume/*
 !knowledge/resume/.gitkeep
 knowledge/job_descriptions/*
