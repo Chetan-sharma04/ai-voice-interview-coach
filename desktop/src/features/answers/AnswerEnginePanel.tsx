@@ -1,4 +1,12 @@
-import { ChevronDown, ChevronRight, Sparkles, StopCircle } from 'lucide-react';
+import {
+  ArrowRight,
+  ChevronDown,
+  ChevronRight,
+  MessageSquarePlus,
+  Sparkles,
+  StopCircle,
+  Volume2,
+} from 'lucide-react';
 import { useState } from 'react';
 import { MarkdownRenderer } from '../../components/MarkdownRenderer';
 import { api } from '../../services/api';
@@ -9,9 +17,19 @@ interface AnswerPanelProps {
   question: QuestionItem | null;
   answer: AnswerSuggestionItem | null;
   streamingText?: string;
+  onFollowUpProbe?: (parentQuestionId: string) => void;
+  onNextQuestion?: () => void;
+  onSpeakText?: (questionId: string, text: string) => void;
 }
 
-export function AnswerEnginePanel({ question, answer, streamingText }: AnswerPanelProps) {
+export function AnswerEnginePanel({
+  question,
+  answer,
+  streamingText,
+  onFollowUpProbe,
+  onNextQuestion,
+  onSpeakText,
+}: AnswerPanelProps) {
   const activeSession = useCopilotStore((s) => s.activeSession);
   const askManualQuestion = useCopilotStore((s) => s.askManualQuestion);
   const [showEvidence, setShowEvidence] = useState(false);
@@ -20,11 +38,11 @@ export function AnswerEnginePanel({ question, answer, streamingText }: AnswerPan
     return (
       <div className="card muted" style={{ padding: 20 }}>
         <strong style={{ color: 'var(--text-primary)', display: 'block', marginBottom: 6 }}>
-          Ready for your interview
+          Ready for Mock Interview Practice
         </strong>
-        Click <strong>Listen (System Audio)</strong> to capture the interviewer, click the{' '}
-        <strong>Mic</strong> button to dictate like ChatGPT, or click{' '}
-        <strong>Capture Screen</strong> to solve a shared coding question.
+        Click <strong>Next Mock Question</strong> on the left to let the AI Interviewer read your
+        Resume, Job Description, and Project Profiles, speak a realistic question aloud, and evaluate
+        your spoken accuracy in real time.
       </div>
     );
   }
@@ -34,6 +52,16 @@ export function AnswerEnginePanel({ question, answer, streamingText }: AnswerPan
   const displayMarkdown = isStreaming
     ? streamingText || ''
     : answer?.full_markdown || answer?.direct_answer || '';
+
+  const isMockEval =
+    answer?.engine === 'mock_eval' || answer?.structured_json?.mode === 'mock_evaluation';
+  const evalScore =
+    typeof answer?.structured_json?.overall_score === 'number'
+      ? Math.round(answer.structured_json.overall_score)
+      : answer
+        ? Math.round(answer.confidence_score * 100)
+        : null;
+  const rubric = answer?.structured_json?.rubric;
 
   const confClass =
     answer?.confidence === 'high'
@@ -47,10 +75,12 @@ export function AnswerEnginePanel({ question, answer, streamingText }: AnswerPan
       <div className="row-between" style={{ flexWrap: 'wrap' }}>
         <div className="row" style={{ flexWrap: 'wrap' }}>
           <span className="pill pill-indigo">{question.category.replace('_', ' ').toUpperCase()}</span>
-          {question.is_follow_up && <span className="pill pill-amber">Follow-up</span>}
+          {question.is_follow_up && <span className="pill pill-amber">Follow-up Probe</span>}
           {answer && answer.status === 'completed' && (
             <span className={`pill ${confClass}`}>
-              {answer.confidence} grounding ({Math.round(answer.confidence_score * 100)}%)
+              {isMockEval && evalScore !== null
+                ? `Accuracy Score: ${evalScore}/100`
+                : `${answer.confidence} grounding (${Math.round(answer.confidence_score * 100)}%)`}
             </span>
           )}
           {answer?.latency_ms ? <span className="muted">{answer.latency_ms} ms</span> : null}
@@ -67,7 +97,18 @@ export function AnswerEnginePanel({ question, answer, streamingText }: AnswerPan
               Stop
             </button>
           )}
-          {!isStreaming && (
+          {!isStreaming && onFollowUpProbe && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => onFollowUpProbe(question.id)}
+              title="Have AI interviewer speak a targeted follow-up probing any gap"
+            >
+              <MessageSquarePlus size={12} />
+              Follow-Up Probe
+            </button>
+          )}
+          {!isStreaming && !onFollowUpProbe && (
             <button
               type="button"
               className="btn btn-sm"
@@ -97,6 +138,31 @@ export function AnswerEnginePanel({ question, answer, streamingText }: AnswerPan
         {question.question_text}
       </div>
 
+      {!answer && (
+        <div className="card muted" style={{ padding: 14 }}>
+          Waiting for your spoken or written answer on the left. Click <strong>Speak Answer</strong>{' '}
+          (Mic) or type your response and click <strong>Grade Answer</strong> to see your accuracy score
+          and gap feedback.
+        </div>
+      )}
+
+      {isMockEval && answer?.status === 'completed' && rubric && Object.keys(rubric).length > 0 && (
+        <div className="grid-4" style={{ gap: 6 }}>
+          {typeof rubric.technical_accuracy === 'number' && (
+            <div className="pill">Tech Accuracy: {rubric.technical_accuracy}/25</div>
+          )}
+          {typeof rubric.kb_grounding === 'number' && (
+            <div className="pill">Resume &amp; JD: {rubric.kb_grounding}/25</div>
+          )}
+          {typeof rubric.depth_tradeoffs === 'number' && (
+            <div className="pill">Trade-offs: {rubric.depth_tradeoffs}/25</div>
+          )}
+          {typeof rubric.clarity === 'number' && (
+            <div className="pill">Clarity: {rubric.clarity}/25</div>
+          )}
+        </div>
+      )}
+
       {answer?.status === 'error' && (
         <div
           style={{
@@ -112,12 +178,36 @@ export function AnswerEnginePanel({ question, answer, streamingText }: AnswerPan
       )}
 
       {isStreaming && !displayMarkdown && (
-        <div className="muted">Retrieving personal profile and generating answer...</div>
+        <div className="muted">
+          Comparing your answer against Resume, JD, and Project Profiles...
+        </div>
       )}
 
       {displayMarkdown && (
         <div style={{ fontSize: 13.5, lineHeight: 1.65, color: '#e2e8f0' }}>
           <MarkdownRenderer markdown={displayMarkdown} />
+        </div>
+      )}
+
+      {!isStreaming && answer?.status === 'completed' && (
+        <div className="row" style={{ flexWrap: 'wrap' }}>
+          {onSpeakText && answer.structured_json?.ideal_answer && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() =>
+                onSpeakText(question.id, answer.structured_json?.ideal_answer || '')
+              }
+              title="Listen to recommended Principal-Architect answer in AI voice"
+            >
+              <Volume2 size={12} /> Hear Ideal Answer
+            </button>
+          )}
+          {onNextQuestion && (
+            <button type="button" className="btn btn-sm btn-primary" onClick={onNextQuestion}>
+              Next Mock Question <ArrowRight size={12} />
+            </button>
+          )}
         </div>
       )}
 

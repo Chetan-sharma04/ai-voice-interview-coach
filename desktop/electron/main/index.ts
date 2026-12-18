@@ -9,6 +9,7 @@ import { ShortcutManager } from './shortcuts';
 import { WindowManager } from './window-manager';
 
 let backendProc: ChildProcess | null = null;
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 const windowManager = new WindowManager();
 const audioManager = new AudioManager(() => windowManager.getWindow());
 const shortcutManager = new ShortcutManager(windowManager);

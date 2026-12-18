@@ -17,9 +17,12 @@ WebSocket URL: `ws://127.0.0.1:8765/ws/sessions/{session_id}`
 - `POST /api/sessions/{session_id}/resume` — Resume paused session (emits `session.resumed`).
 - `POST /api/sessions/{session_id}/stop` — Stop session, flush/clear audio buffers, cancel active stream (emits `session.stopped`).
 - `DELETE /api/sessions/{session_id}` — Permanently delete session and cascaded children.
-- `POST /api/sessions/{session_id}/transcripts/ingest` — Submit transcript turn and optionally trigger Question Intelligence + answer stream.
-- `POST /api/sessions/{session_id}/ask` — Ask an explicit question (with optional `category_override`, `parent_question_id`, `coding_language`).
-- `POST /api/sessions/{session_id}/answers/cancel` — Cancel active OpenAI Responses API stream.
+- `POST /api/sessions/{session_id}/answers/cancel` — Cancel active OpenAI Responses API stream or mock evaluation.
+- `POST /api/sessions/{session_id}/mock/prepare` — Ingest optional inline JD text, analyze full Resume + JD + Portfolio dossier, prepare sequenced interview questions, and synthesize spoken Q1 MP3 (`audio_b64`).
+- `POST /api/sessions/{session_id}/mock/next-question` — Advance next prepared dossier question (or generate a fresh Resume/JD/Portfolio adaptive follow-up) + in-memory female OpenAI TTS MP3 (`audio_b64`).
+- `POST /api/sessions/{session_id}/mock/evaluate` — Evaluate candidate's spoken or typed answer against technical rigor and uploaded KB (`engine="mock_eval"`).
+- `POST /api/sessions/{session_id}/speak` — Synthesize question or ideal answer coaching speech in memory (`audio_b64`).
+- `POST /api/sessions/{session_id}/ask` — Practice an explicit custom question (`category_override`, `parent_question_id`, `coding_language`).
 - `POST /api/sessions/{session_id}/notes`, `PUT /api/sessions/{session_id}/notes/{note_id}`, `DELETE /api/sessions/{session_id}/notes/{note_id}`.
 - `POST /api/sessions/{session_id}/analyze`, `GET /api/sessions/{session_id}/analytics`.
 

@@ -15,13 +15,17 @@ class SettingsOut(BaseModel):
     openai_fast_model: str
     openai_transcription_provider: str
     openai_transcription_model: str
+    openai_tts_model: str = "gpt-4o-mini-tts"
+    openai_tts_voice: str = "coral"
     openai_embedding_model: str
     auto_generate_answers: bool = True
+    auto_speak_questions: bool = True
+    auto_speak_feedback: bool = False
     require_explicit_audio_consent: bool = True
     mic_device_id: str | None = None
     system_audio_device_id: str | None = None
-    window_opacity: float = 0.94
-    always_on_top: bool = True
+    window_opacity: float = 1.0
+    always_on_top: bool = False
     compact_mode: bool = False
     shortcuts: dict[str, str] = Field(default_factory=dict)
 
@@ -32,8 +36,12 @@ class SettingsUpdateRequest(BaseModel):
     openai_fast_model: str | None = None
     openai_transcription_provider: str | None = None
     openai_transcription_model: str | None = None
+    openai_tts_model: str | None = None
+    openai_tts_voice: str | None = None
     openai_embedding_model: str | None = None
     auto_generate_answers: bool | None = None
+    auto_speak_questions: bool | None = None
+    auto_speak_feedback: bool | None = None
     require_explicit_audio_consent: bool | None = None
     mic_device_id: str | None = None
     system_audio_device_id: str | None = None

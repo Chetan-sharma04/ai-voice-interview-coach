@@ -19,15 +19,16 @@ for _ in $(seq 1 30); do
   sleep 0.5
 done
 
-# 2. Quit any already-open Interview Copilot instance and rebuild if needed
+# 2. Quit any open app instance and rebuild bundle if missing
+osascript -e 'tell application "AI Voice Interview Coach" to quit' 2>/dev/null || true
 osascript -e 'tell application "Interview Copilot" to quit' 2>/dev/null || true
 sleep 0.4
 
-APP_PATH="$ROOT_DIR/desktop/release/mac-arm64/Interview Copilot.app"
+APP_PATH="$ROOT_DIR/desktop/release/mac-arm64/AI Voice Interview Coach.app"
 if [ ! -d "$APP_PATH" ]; then
-  echo "[mac-app] Building Interview Copilot.app bundle..."
+  echo "[mac-app] Building AI Voice Interview Coach.app bundle..."
   (cd "$ROOT_DIR/desktop" && npm run package:mac:dir)
 fi
 
-echo "[mac-app] Launching Interview Copilot.app..."
+echo "[mac-app] Launching AI Voice Interview Coach.app..."
 open "$APP_PATH"

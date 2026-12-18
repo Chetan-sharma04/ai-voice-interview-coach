@@ -7,10 +7,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
+from app.llm.openai_client import OpenAINotConfiguredError
 from app.models.entities import InterviewNote, InterviewSession, Question
 from app.schemas.sessions import (
     AskQuestionRequest,
     AskVisionRequest,
+    MockEvaluateRequest,
+    MockPrepareRequest,
+    MockPrepareResponse,
+    MockQuestionRequest,
+    MockQuestionResponse,
     NoteCreateRequest,
     NoteOut,
     NoteUpdateRequest,
@@ -19,6 +25,8 @@ from app.schemas.sessions import (
     SessionDetailOut,
     SessionSummaryOut,
     SessionUpdateRequest,
+    SpeakRequest,
+    SpeakResponse,
     TranscriptIngestRequest,
 )
 from app.schemas.settings import AnalyticsReportOut
@@ -199,6 +207,92 @@ async def trigger_question_answer(
         raise HTTPException(status_code=404, detail="Question not found")
     await services.launch_answer_generation(question_id=q.id, session_id=session_id)
     return {"status": "started", "question_id": q.id}
+
+
+@router.post("/{session_id}/mock/prepare", response_model=MockPrepareResponse)
+async def prepare_mock_interview(
+    session_id: str,
+    payload: MockPrepareRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    obj = _get_session_or_404(db, session_id)
+    try:
+        return await services.prepare_and_start_mock_interview(
+            db=db,
+            session_obj=obj,
+            count=payload.count,
+            job_description_text=payload.job_description_text,
+            speak_first=payload.speak_first,
+            voice=payload.voice,
+        )
+    except OpenAINotConfiguredError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502, detail=f"Failed to prepare AI interview plan: {exc}"
+        ) from exc
+
+
+@router.post("/{session_id}/mock/next-question", response_model=MockQuestionResponse)
+async def generate_next_mock_question(
+    session_id: str,
+    payload: MockQuestionRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    obj = _get_session_or_404(db, session_id)
+    try:
+        return await services.create_and_emit_mock_question(
+            db=db,
+            session_obj=obj,
+            focus=payload.focus,
+            parent_question_id=payload.parent_question_id,
+            question_id=payload.question_id,
+            regenerate=payload.regenerate,
+            speak=payload.speak,
+            voice=payload.voice,
+        )
+    except OpenAINotConfiguredError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to generate mock question: {exc}") from exc
+
+
+@router.post("/{session_id}/mock/evaluate")
+async def evaluate_mock_answer(
+    session_id: str,
+    payload: MockEvaluateRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    obj = _get_session_or_404(db, session_id)
+    q = db.get(Question, payload.question_id)
+    if not q or q.session_id != session_id:
+        raise HTTPException(status_code=404, detail="Question not found")
+    await services.launch_mock_evaluation(
+        db=db,
+        session_obj=obj,
+        question=q,
+        candidate_answer=payload.answer_text,
+        source=payload.source,
+        record_transcript=payload.record_transcript,
+    )
+    return {"status": "evaluating", "question_id": q.id}
+
+
+@router.post("/{session_id}/speak", response_model=SpeakResponse)
+async def speak_session_text(
+    session_id: str,
+    payload: SpeakRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    obj = _get_session_or_404(db, session_id)
+    try:
+        return await services.speak_text(
+            db=db, session_obj=obj, text=payload.text, voice=payload.voice
+        )
+    except OpenAINotConfiguredError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Text-to-speech failed: {exc}") from exc
 
 
 @router.post("/{session_id}/answers/cancel")

@@ -1,7 +1,7 @@
 export type SessionStatus = 'active' | 'paused' | 'stopped';
 export type SessionType = 'mixed' | 'technical' | 'coding' | 'system_design' | 'hr';
 export type QuestionCategory = 'hr' | 'technical' | 'coding' | 'system_design';
-export type EngineType = 'answer' | 'coding' | 'system_design' | 'hr';
+export type EngineType = 'answer' | 'coding' | 'system_design' | 'hr' | 'mock_eval';
 export type NavTab =
   | 'dashboard'
   | 'interview'
@@ -87,6 +87,52 @@ export interface StructuredAnswerData {
   sections: Record<string, string>;
   code_blocks?: Array<{ language: string; code: string }>;
   mermaid_diagram?: string | null;
+  mode?: string;
+  overall_score?: number;
+  rubric?: {
+    technical_accuracy?: number;
+    kb_grounding?: number;
+    depth_tradeoffs?: number;
+    clarity?: number;
+  };
+  strengths?: string[];
+  missed_points?: string[];
+  ideal_answer?: string;
+  follow_up_question?: string;
+  candidate_answer?: string;
+}
+
+export interface MockQuestionResponse {
+  question: QuestionItem;
+  interviewer_note: string;
+  audio_b64?: string | null;
+  mime_type: string;
+  voice?: string | null;
+  tts_error?: string | null;
+}
+
+export interface PrepBrief {
+  candidate_skills: string[];
+  jd_focus_areas: string[];
+  prep_summary: string;
+}
+
+export interface MockPrepareResponse {
+  questions: QuestionItem[];
+  prep_brief: PrepBrief;
+  active_question?: QuestionItem | null;
+  audio_b64?: string | null;
+  mime_type: string;
+  voice?: string | null;
+  tts_error?: string | null;
+}
+
+export interface SpeakResponse {
+  audio_b64: string;
+  mime_type: string;
+  voice: string;
+  model: string;
+  latency_ms: number;
 }
 
 export interface AnswerSuggestionItem {
@@ -159,7 +205,7 @@ export interface AnalyticsReport {
 }
 
 export interface SessionDetail extends SessionSummary {
-  analytics_json?: AnalyticsReport | null;
+  analytics_json?: (AnalyticsReport & { prep_brief?: PrepBrief }) | null;
   transcripts: TranscriptItem[];
   questions: QuestionItem[];
   answers: AnswerSuggestionItem[];
@@ -218,8 +264,12 @@ export interface AppSettings {
   openai_fast_model: string;
   openai_transcription_provider: string;
   openai_transcription_model: string;
+  openai_tts_model?: string;
+  openai_tts_voice?: string;
   openai_embedding_model: string;
   auto_generate_answers: boolean;
+  auto_speak_questions?: boolean;
+  auto_speak_feedback?: boolean;
   require_explicit_audio_consent: boolean;
   mic_device_id?: string | null;
   system_audio_device_id?: string | null;
@@ -373,9 +423,6 @@ declare global {
       };
       dialog: {
         pickKnowledgeFile: () => Promise<{ filename: string; base64: string } | null>;
-      };
-      screen?: {
-        capture: () => Promise<{ ok: boolean; imageBase64?: string; error?: string }>;
       };
     };
   }

@@ -76,7 +76,7 @@ class QuestionClassifiedPayload(BaseModel):
 class AnswerStartedPayload(BaseModel):
     answer_id: str
     question_id: str
-    engine: Literal["answer", "coding", "system_design", "hr"]
+    engine: Literal["answer", "coding", "system_design", "hr", "mock_eval"]
     model: str
 
 
@@ -90,7 +90,7 @@ class AnswerDeltaPayload(BaseModel):
 class AnswerCompletedPayload(BaseModel):
     answer_id: str
     question_id: str
-    engine: Literal["answer", "coding", "system_design", "hr"]
+    engine: Literal["answer", "coding", "system_design", "hr", "mock_eval"]
     model: str
     direct_answer: str
     full_markdown: str

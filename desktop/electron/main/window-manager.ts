@@ -15,33 +15,31 @@ export class WindowManager {
   private win: BrowserWindow | null = null;
   private expandedBounds: Rectangle | null = null;
   private state: WindowState = {
-    alwaysOnTop: true,
-    opacity: 0.94,
+    alwaysOnTop: false,
+    opacity: 1.0,
     compactMode: false,
     visible: true,
   };
 
   createMainWindow(): BrowserWindow {
-    const primary = screen.getPrimaryDisplay().workAreaSize;
-    const width = Math.min(EXPANDED_SIZE.width, primary.width - 60);
-    const height = Math.min(EXPANDED_SIZE.height, primary.height - 60);
+    const workArea = screen.getPrimaryDisplay().workArea;
+    const width = Math.max(960, workArea.width);
+    const height = Math.max(680, workArea.height);
 
     const win = new BrowserWindow({
       width,
       height,
-      minWidth: 380,
-      minHeight: 520,
-      x: Math.max(24, Math.round((primary.width - width) / 2)),
-      y: Math.max(24, Math.round((primary.height - height) / 2)),
+      minWidth: 760,
+      minHeight: 580,
+      x: workArea.x,
+      y: workArea.y,
       show: false,
       resizable: true,
       maximizable: true,
       minimizable: true,
       movable: true,
-      transparent: true,
-      backgroundColor: '#00000000',
-      vibrancy: 'under-window',
-      visualEffectState: 'active',
+      transparent: false,
+      backgroundColor: '#070b14',
       titleBarStyle: 'hiddenInset',
       trafficLightPosition: { x: 16, y: 16 },
       alwaysOnTop: this.state.alwaysOnTop,
@@ -55,9 +53,8 @@ export class WindowManager {
       },
     });
 
-    // Policy: NEVER enable screen-capture exclusion, stealth, or proctoring bypass.
     win.setContentProtection(false);
-    win.setOpacity(this.state.opacity);
+    win.setOpacity(1.0);
     if (this.state.alwaysOnTop) {
       win.setAlwaysOnTop(true, 'floating');
     }

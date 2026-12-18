@@ -1,5 +1,6 @@
-import { Activity, Cpu, Database, Play, ShieldCheck } from 'lucide-react';
+import { Activity, Cpu, Database, Play, ShieldCheck, Upload } from 'lucide-react';
 import { useState } from 'react';
+import { api } from '../../services/api';
 import { useCopilotStore } from '../../stores/useCopilotStore';
 import type { SessionType } from '../../types';
 
@@ -8,23 +9,50 @@ export function DashboardView() {
   const settings = useCopilotStore((s) => s.settings);
   const permissions = useCopilotStore((s) => s.permissions);
   const sessions = useCopilotStore((s) => s.sessions);
+  const documents = useCopilotStore((s) => s.documents);
   const profiles = useCopilotStore((s) => s.profiles);
   const usage = useCopilotStore((s) => s.usage);
   const startSession = useCopilotStore((s) => s.startSession);
+  const prepareMockInterview = useCopilotStore((s) => s.prepareMockInterview);
   const openSession = useCopilotStore((s) => s.openSession);
+  const refreshKnowledge = useCopilotStore((s) => s.refreshKnowledge);
   const setActiveTab = useCopilotStore((s) => s.setActiveTab);
 
   const [title, setTitle] = useState('Principal AI Architect Interview Practice');
   const [roleTitle, setRoleTitle] = useState('Principal AI Architect');
   const [company, setCompany] = useState('');
   const [sessionType, setSessionType] = useState<SessionType>('mixed');
+  const [jdText, setJdText] = useState('');
+  const [autoPrepare, setAutoPrepare] = useState(true);
   const [consent, setConsent] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [prepStatus, setPrepStatus] = useState<string | null>(null);
+
+  const jdCount = documents.filter((d) => d.doc_category === 'job_description').length;
+  const resumeCount = documents.filter((d) => d.doc_category === 'resume').length;
+
+  const handleQuickUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    category: 'resume' | 'job_description'
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const doc = await api.uploadDocument(file, category, file.name);
+      await refreshKnowledge();
+      setPrepStatus(`Indexed ${category === 'resume' ? 'Resume' : 'Job Description'}: ${doc.filename} (${doc.chunk_count} chunks)`);
+    } catch (err) {
+      setPrepStatus(`Upload error: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      e.target.value = '';
+    }
+  };
 
   const handleStart = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
     setBusy(true);
+    setPrepStatus(null);
     try {
       await startSession({
         title: title.trim(),
@@ -33,6 +61,21 @@ export function DashboardView() {
         session_type: sessionType,
         audio_consent_granted: consent,
       });
+
+      if (autoPrepare && settings?.openai_configured) {
+        try {
+          await prepareMockInterview({
+            count: 6,
+            job_description_text: jdText.trim() || undefined,
+            speak_first: settings.auto_speak_questions ?? true,
+            voice: settings.openai_tts_voice || 'coral',
+          });
+        } catch (err) {
+          useCopilotStore.setState({
+            bannerError: `Interview prep error: ${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
+      }
     } finally {
       setBusy(false);
     }
@@ -56,47 +99,57 @@ export function DashboardView() {
 
         <div className="card stack-sm">
           <div className="row-between">
-            <span className="muted">OpenAI Responses API</span>
+            <span className="muted">AI Voice &amp; Grader</span>
             <Cpu size={15} color={settings?.openai_configured ? 'var(--accent-cyan)' : 'var(--accent-amber)'} />
           </div>
           <strong style={{ fontSize: 16 }}>
             {settings?.openai_configured ? 'Configured' : 'API Key Needed'}
           </strong>
           <span className="muted">
-            Model: {settings?.openai_responses_model || 'gpt-4o'}
+            Model: {settings?.openai_responses_model || 'gpt-4o'} · Voice:{' '}
+            {settings?.openai_tts_voice || 'coral'}
           </span>
         </div>
 
         <div className="card stack-sm">
           <div className="row-between">
-            <span className="muted">macOS Audio Permissions</span>
+            <span className="muted">Microphone Privacy</span>
             <ShieldCheck size={15} color="var(--accent-indigo)" />
           </div>
           <strong style={{ fontSize: 16 }}>
             Mic: {permissions?.microphone || 'browser'}
           </strong>
           <span className="muted">
-            System Tap: {permissions?.system_audio || 'n/a'} · Raw Audio Retained: 0 bytes
+            Raw Audio Retained: 0 bytes · Spoken in RAM only
           </span>
         </div>
 
         <div className="card stack-sm">
           <div className="row-between">
-            <span className="muted">Knowledge &amp; Usage</span>
+            <span className="muted">Dossier &amp; Usage</span>
             <Database size={15} color="var(--accent-emerald)" />
           </div>
-          <strong style={{ fontSize: 16 }}>{profiles.length} Project Profiles</strong>
+          <strong style={{ fontSize: 16 }}>
+            {documents.length} Docs · {profiles.length} Profiles
+          </strong>
           <span className="muted">
-            {usage ? `${usage.total_tokens.toLocaleString()} tokens ($${usage.total_estimated_cost_usd.toFixed(4)})` : '0 tokens'}
+            Resume: {resumeCount} · JD: {jdCount} ·{' '}
+            {usage ? `${usage.total_tokens.toLocaleString()} tok ($${usage.total_estimated_cost_usd.toFixed(4)})` : '0 tok'}
           </span>
         </div>
       </div>
 
+      {prepStatus && (
+        <div className="card" style={{ borderColor: 'var(--accent-cyan)', padding: '8px 12px' }}>
+          {prepStatus}
+        </div>
+      )}
+
       <div className="grid-2">
         <form className="card stack-md" onSubmit={(e) => void handleStart(e)}>
           <div className="card-header" style={{ marginBottom: 0 }}>
-            <h3 className="card-title">Start Interview / Practice Session</h3>
-            <span className="pill pill-cyan">Local-First</span>
+            <h3 className="card-title">Start AI Voice Mock Interview</h3>
+            <span className="pill pill-cyan">Resume + JD Driven</span>
           </div>
 
           <div>
@@ -125,7 +178,7 @@ export function DashboardView() {
               <input
                 id="dash-company"
                 className="input"
-                placeholder="e.g. Enterprise AI Team"
+                placeholder="e.g. Volkswagen Digital / SAP"
                 value={company}
                 onChange={(e) => setCompany(e.target.value)}
               />
@@ -140,13 +193,64 @@ export function DashboardView() {
               value={sessionType}
               onChange={(e) => setSessionType(e.target.value as SessionType)}
             >
-              <option value="mixed">Mixed (Technical + Coding + System Design + HR)</option>
+              <option value="mixed">Mixed (Resume + JD + Architecture + Coding + HR)</option>
               <option value="technical">Technical Architecture &amp; AI/RAG</option>
               <option value="coding">Coding (Python, SQL, Algorithms, Debugging)</option>
               <option value="system_design">System Design &amp; Mermaid Blueprints</option>
               <option value="hr">Behavioral / HR (STAR)</option>
             </select>
           </div>
+
+          <div>
+            <div className="row-between" style={{ marginBottom: 4 }}>
+              <label className="label" htmlFor="dash-jd" style={{ marginBottom: 0 }}>
+                Target Job Description (Paste JD here or upload files)
+              </label>
+              <div className="row">
+                <label className="btn btn-sm" style={{ cursor: 'pointer', padding: '2px 7px', fontSize: 11 }}>
+                  <Upload size={11} /> Resume PDF
+                  <input
+                    type="file"
+                    accept=".pdf,.docx,.md,.txt"
+                    style={{ display: 'none' }}
+                    onChange={(e) => void handleQuickUpload(e, 'resume')}
+                  />
+                </label>
+                <label className="btn btn-sm" style={{ cursor: 'pointer', padding: '2px 7px', fontSize: 11 }}>
+                  <Upload size={11} /> JD PDF
+                  <input
+                    type="file"
+                    accept=".pdf,.docx,.md,.txt"
+                    style={{ display: 'none' }}
+                    onChange={(e) => void handleQuickUpload(e, 'job_description')}
+                  />
+                </label>
+              </div>
+            </div>
+            <textarea
+              id="dash-jd"
+              className="textarea"
+              style={{ minHeight: 74 }}
+              placeholder={
+                jdCount > 0
+                  ? `${jdCount} Job Description doc(s) already indexed in Knowledge Base. Paste an additional JD here if testing a new role...`
+                  : 'Paste the Job Description text here so AI analyzes requirements against your Resume and prepares tailored mock questions...'
+              }
+              value={jdText}
+              onChange={(e) => setJdText(e.target.value)}
+            />
+          </div>
+
+          <label className="row" style={{ cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={autoPrepare}
+              onChange={(e) => setAutoPrepare(e.target.checked)}
+            />
+            <span className="muted">
+              Automatically analyze uploaded Resume, JD &amp; Portfolio docs to prepare 6 tailored questions and speak Question 1 aloud.
+            </span>
+          </label>
 
           <label className="row" style={{ cursor: 'pointer' }}>
             <input
@@ -156,14 +260,14 @@ export function DashboardView() {
             />
             <span className="muted">
               I grant explicit audio consent (processed in memory, discarded immediately after STT;
-              transcripts/audio sent to OpenAI when enabled).
+              transcripts/audio processed by OpenAI when enabled).
             </span>
           </label>
 
           <div className="row">
             <button type="submit" className="btn btn-primary" disabled={busy || !health}>
               <Play size={14} />
-              {busy ? 'Starting...' : 'Start Session'}
+              {busy ? 'Analyzing Docs & Preparing AI Questions...' : 'Start Session'}
             </button>
             {!settings?.openai_configured && (
               <button
@@ -179,7 +283,7 @@ export function DashboardView() {
 
         <div className="card stack-md">
           <div className="card-header" style={{ marginBottom: 0 }}>
-            <h3 className="card-title">Recent Sessions</h3>
+            <h3 className="card-title">Recent Practice Sessions</h3>
             <button type="button" className="btn btn-sm" onClick={() => setActiveTab('history')}>
               View All
             </button>
@@ -187,8 +291,7 @@ export function DashboardView() {
 
           {sessions.length === 0 ? (
             <div className="muted">
-              No sessions recorded yet. Start a new session on the left or upload your Resume / JD
-              in Knowledge Base.
+              No sessions recorded yet. Upload or paste your Resume &amp; JD on the left and start an AI Voice Mock Interview.
             </div>
           ) : (
             <div className="stack-sm">

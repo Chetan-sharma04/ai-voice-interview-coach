@@ -72,8 +72,4 @@ contextBridge.exposeInMainWorld('copilotAPI', {
     pickKnowledgeFile: (): Promise<{ filename: string; base64: string } | null> =>
       ipcRenderer.invoke('dialog:pick-knowledge-file'),
   },
-  screen: {
-    capture: (): Promise<{ ok: boolean; imageBase64?: string; error?: string }> =>
-      ipcRenderer.invoke('screen:capture'),
-  },
 });

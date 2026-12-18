@@ -42,13 +42,21 @@ class AnalyticsService:
             has_candidate_reply = any(
                 t.created_at >= q.created_at and t.speaker_label == "candidate" for t in transcripts
             )
-            score = 50.0
-            if q_answers:
-                score += 25.0
-                if q_answers[-1].confidence == "high":
-                    score += 15.0
-            if has_candidate_reply:
-                score += 10.0
+            latest_struct = (
+                q_answers[-1].structured_json
+                if q_answers and isinstance(q_answers[-1].structured_json, dict)
+                else {}
+            )
+            if isinstance(latest_struct.get("overall_score"), (int, float)):
+                score = float(latest_struct["overall_score"])
+            else:
+                score = 50.0
+                if q_answers:
+                    score += 25.0
+                    if q_answers[-1].confidence == "high":
+                        score += 15.0
+                if has_candidate_reply:
+                    score += 10.0
             per_question_scores.append(
                 {
                     "question_id": q.id,
@@ -180,8 +188,16 @@ class AnalyticsService:
             per_question_scores=per_question_scores,
             generated_at=now,
         )
+        existing_prep = (
+            session_obj.analytics_json.get("prep_brief")
+            if isinstance(session_obj.analytics_json, dict)
+            else None
+        )
+        dump = report.model_dump(mode="json")
+        if existing_prep:
+            dump["prep_brief"] = existing_prep
         session_obj.summary = summary
         session_obj.completeness_score = report.completeness_score
-        session_obj.analytics_json = report.model_dump(mode="json")
+        session_obj.analytics_json = dump
         db.commit()
         return report

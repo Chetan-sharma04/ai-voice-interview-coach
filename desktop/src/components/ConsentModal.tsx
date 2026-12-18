@@ -26,18 +26,18 @@ export function ConsentModal() {
         </div>
         <div className="stack-sm muted" style={{ color: 'var(--text-primary)' }}>
           <p style={{ margin: 0 }}>
-            Enabling microphone or macOS 14.2+ system audio processes speech strictly in transient
-            in-memory buffers and immediately discards raw audio after transcription.
+            Enabling microphone capture for voice mock practice processes your speech strictly in
+            transient in-memory buffers and immediately discards raw audio after transcription.
           </p>
           <ul style={{ margin: 0, paddingLeft: 18 }}>
-            <li>No raw audio files (.wav/.pcm) are ever saved locally.</li>
+            <li>No raw audio files (.wav/.pcm/.mp3) are ever saved locally.</li>
             <li>
-              Audio chunks and transcript text submitted for STT and answer generation are sent to
-              the OpenAI API for processing.
+              Audio chunks and transcript text submitted for STT, AI voice TTS, and answer grading
+              are processed over TLS by the OpenAI API.
             </li>
             <li>
-              Only use Interview Copilot in permitted practice sessions and authorized conversations
-              with visible recording indicators.
+              Built strictly for transparent mock interview coaching with visible recording
+              indicators.
             </li>
           </ul>
         </div>

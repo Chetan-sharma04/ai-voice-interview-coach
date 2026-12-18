@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import BACKEND_DIR, REPO_ROOT, settings
-from app.llm.pricing import estimate_text_cost_usd
+from app.llm.pricing import estimate_text_cost_usd, estimate_tts_cost_usd
 from app.models.entities import AppSetting, ModelUsage
 
 logger = logging.getLogger("interview_copilot.llm")
@@ -303,3 +303,67 @@ class OpenAIResponsesClient:
                     continue
                 raise
         raise RuntimeError("Unreachable embedding retry state")
+
+    async def synthesize_speech(
+        self,
+        *,
+        text: str,
+        db: Session | None = None,
+        model: str | None = None,
+        voice: str | None = None,
+        instructions: str | None = None,
+    ) -> tuple[bytes, dict[str, Any]]:
+        """Synthesize natural AI interviewer speech purely in memory (MP3 bytes; zero disk write)."""
+        clean_text = text.strip()[:4000]
+        if not clean_text:
+            raise ValueError("Cannot synthesize empty text.")
+        client = self.build_client(db)
+        resolved_model = model or get_setting_str(
+            db, "openai_tts_model", settings.openai_tts_model
+        )
+        resolved_voice = voice or get_setting_str(
+            db, "openai_tts_voice", settings.openai_tts_voice
+        )
+        voice_instructions = instructions or (
+            "Speak like a warm, articulate, confident Principal AI Architect technical interviewer. "
+            "Keep natural conversational pacing with brief pauses between clauses."
+        )
+
+        t0 = time.monotonic()
+        attempts = max(1, settings.openai_max_retries + 1)
+        for attempt in range(attempts):
+            try:
+                req_kwargs: dict[str, Any] = {
+                    "model": resolved_model,
+                    "voice": resolved_voice,
+                    "input": clean_text,
+                    "response_format": "mp3",
+                }
+                if resolved_model.startswith("gpt-4o"):
+                    req_kwargs["instructions"] = voice_instructions
+                resp = await client.audio.speech.create(**req_kwargs)
+                raw = getattr(resp, "content", None)
+                if raw is None and hasattr(resp, "aread"):
+                    raw = await resp.aread()
+                elif raw is None and hasattr(resp, "read"):
+                    raw = resp.read()
+                audio_bytes = bytes(raw or b"")
+                latency_ms = int((time.monotonic() - t0) * 1000)
+                return audio_bytes, {
+                    "model": resolved_model,
+                    "voice": resolved_voice,
+                    "char_count": len(clean_text),
+                    "estimated_cost_usd": estimate_tts_cost_usd(resolved_model, len(clean_text)),
+                    "latency_ms": latency_ms,
+                }
+            except (RateLimitError, APITimeoutError, APIConnectionError):
+                if attempt + 1 < attempts:
+                    await asyncio.sleep(0.7 * (2**attempt))
+                    continue
+                raise
+            except APIStatusError as exc:
+                if exc.status_code >= 500 and attempt + 1 < attempts:
+                    await asyncio.sleep(0.7 * (2**attempt))
+                    continue
+                raise
+        raise RuntimeError("Unreachable speech synthesis retry state")

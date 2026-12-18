@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import WebSocket
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.agents.graph import InterviewCopilotOrchestrator
@@ -15,6 +17,7 @@ from app.analytics.service import AnalyticsService
 from app.audio.pipeline import SessionAudioPipeline
 from app.intelligence.detector import QuestionIntelligenceService
 from app.knowledge.service import KnowledgeService
+from app.llm.openai_client import record_model_usage
 from app.models.entities import InterviewSession, Question, Transcript
 from app.rag.chroma_store import ChromaKnowledgeStore
 from app.schemas.events import (
@@ -406,6 +409,312 @@ class RuntimeServices:
         task = asyncio.create_task(_vision_runner())
         self.active_tasks[session_obj.id] = task
         return q
+
+    async def _speak_question_safely(
+        self, *, db: Session, session_id: str, q: Question, voice: str | None = None
+    ) -> tuple[str | None, str | None, str | None]:
+        try:
+            audio_bytes, meta = await self.orchestrator.openai_client.synthesize_speech(
+                text=q.question_text,
+                db=db,
+                voice=voice,
+            )
+            audio_b64 = base64.b64encode(audio_bytes).decode("ascii")
+            used_voice = str(meta.get("voice") or voice or "coral")
+            record_model_usage(
+                db,
+                operation="tts_question",
+                model=str(meta.get("model", "gpt-4o-mini-tts")),
+                session_id=session_id,
+                question_id=q.id,
+                audio_seconds=round(max(1.0, len(q.question_text) / 14.0), 2),
+                estimated_cost_usd=float(meta.get("estimated_cost_usd", 0.0)),
+                latency_ms=int(meta.get("latency_ms", 0)),
+                status="ok",
+            )
+            return audio_b64, used_voice, None
+        except Exception as exc:
+            return None, voice, str(exc)
+
+    async def prepare_and_start_mock_interview(
+        self,
+        *,
+        db: Session,
+        session_obj: InterviewSession,
+        count: int = 6,
+        job_description_text: str | None = None,
+        speak_first: bool = True,
+        voice: str | None = None,
+    ) -> dict[str, Any]:
+        """Ingest optional inline JD, prepare dossier-driven questions, and speak Q1."""
+        jd_clean = (job_description_text or "").strip()
+        if jd_clean:
+            title = f"{session_obj.company or ''} {session_obj.role_title or 'Target'} Job Description".strip()
+            await self.knowledge.ingest_uploaded_file(
+                db=db,
+                filename=f"session-{session_obj.id[:8]}-jd.md",
+                raw_bytes=jd_clean.encode("utf-8"),
+                doc_category="job_description",
+                title=title,
+            )
+
+        questions, prep_brief = await self.orchestrator.prepare_interview_plan(
+            db=db,
+            session_obj=session_obj,
+            count=count,
+            extra_jd_text=jd_clean or None,
+        )
+        active_q = questions[0] if questions else None
+        for q in questions:
+            engine = "answer" if q.category == "technical" else q.category
+            await self.emit(
+                session_obj.id,
+                build_ws_event(
+                    "question.detected",
+                    session_obj.id,
+                    QuestionDetectedPayload(
+                        question_id=q.id,
+                        question_text=q.question_text,
+                        is_follow_up=q.is_follow_up,
+                        parent_question_id=q.parent_question_id,
+                        context_summary=q.context_summary,
+                    ),
+                ),
+            )
+            await self.emit(
+                session_obj.id,
+                build_ws_event(
+                    "question.classified",
+                    session_obj.id,
+                    QuestionClassifiedPayload(
+                        question_id=q.id,
+                        question_text=q.question_text,
+                        category=q.category,  # type: ignore[arg-type]
+                        subcategory=q.subcategory,
+                        engine=engine,  # type: ignore[arg-type]
+                        confidence=q.confidence,
+                        is_follow_up=q.is_follow_up,
+                    ),
+                ),
+            )
+
+        audio_b64: str | None = None
+        used_voice = voice
+        tts_error: str | None = None
+        if active_q and speak_first:
+            audio_b64, used_voice, tts_error = await self._speak_question_safely(
+                db=db, session_id=session_obj.id, q=active_q, voice=voice
+            )
+
+        return {
+            "questions": questions,
+            "prep_brief": prep_brief,
+            "active_question": active_q,
+            "audio_b64": audio_b64,
+            "mime_type": "audio/mpeg",
+            "voice": used_voice,
+            "tts_error": tts_error,
+        }
+
+    async def create_and_emit_mock_question(
+        self,
+        *,
+        db: Session,
+        session_obj: InterviewSession,
+        focus: str = "auto",
+        parent_question_id: str | None = None,
+        question_id: str | None = None,
+        regenerate: bool = False,
+        speak: bool = True,
+        voice: str | None = None,
+    ) -> dict[str, Any]:
+        """Advance prepared dossier question or synthesize a fresh grounded question, then speak."""
+        q: Question | None = None
+        note = ""
+        if question_id:
+            candidate_q = db.get(Question, question_id)
+            if candidate_q and candidate_q.session_id == session_obj.id:
+                q = candidate_q
+                if q.status == "prepared":
+                    q.status = "classified"
+                    db.commit()
+                    db.refresh(q)
+                note = q.context_summary or ""
+        elif not parent_question_id and not regenerate:
+            # Advance to next prepared question matching focus (or any next prepared question)
+            prepared_list = list(
+                db.scalars(
+                    select(Question)
+                    .where(Question.session_id == session_obj.id, Question.status == "prepared")
+                    .order_by(Question.created_at.asc())
+                ).all()
+            )
+            if prepared_list:
+                if focus and focus != "auto":
+                    q = next((pq for pq in prepared_list if pq.category == focus), None)
+                if q is None and focus == "auto":
+                    q = prepared_list[0]
+                if q is not None:
+                    q.status = "classified"
+                    db.commit()
+                    db.refresh(q)
+                    note = q.context_summary or ""
+
+        if q is None:
+            q, note = await self.orchestrator.generate_mock_question(
+                db=db,
+                session_obj=session_obj,
+                focus=focus,
+                parent_question_id=parent_question_id,
+            )
+
+        engine = "answer" if q.category == "technical" else q.category
+        await self.emit(
+            session_obj.id,
+            build_ws_event(
+                "question.detected",
+                session_obj.id,
+                QuestionDetectedPayload(
+                    question_id=q.id,
+                    question_text=q.question_text,
+                    is_follow_up=q.is_follow_up,
+                    parent_question_id=q.parent_question_id,
+                    context_summary=q.context_summary,
+                ),
+            ),
+        )
+        await self.emit(
+            session_obj.id,
+            build_ws_event(
+                "question.classified",
+                session_obj.id,
+                QuestionClassifiedPayload(
+                    question_id=q.id,
+                    question_text=q.question_text,
+                    category=q.category,  # type: ignore[arg-type]
+                    subcategory=q.subcategory,
+                    engine=engine,  # type: ignore[arg-type]
+                    confidence=q.confidence,
+                    is_follow_up=q.is_follow_up,
+                ),
+            ),
+        )
+
+        audio_b64: str | None = None
+        used_voice = voice
+        tts_error: str | None = None
+        if speak:
+            audio_b64, used_voice, tts_error = await self._speak_question_safely(
+                db=db, session_id=session_obj.id, q=q, voice=voice
+            )
+
+        return {
+            "question": q,
+            "interviewer_note": note,
+            "audio_b64": audio_b64,
+            "mime_type": "audio/mpeg",
+            "voice": used_voice,
+            "tts_error": tts_error,
+        }
+
+    async def speak_text(
+        self,
+        *,
+        db: Session,
+        session_obj: InterviewSession,
+        text: str,
+        voice: str | None = None,
+    ) -> dict[str, Any]:
+        """Synthesize arbitrary question or coaching text into in-memory MP3 base64."""
+        audio_bytes, meta = await self.orchestrator.openai_client.synthesize_speech(
+            text=text, db=db, voice=voice
+        )
+        record_model_usage(
+            db,
+            operation="tts_playback",
+            model=str(meta.get("model", "gpt-4o-mini-tts")),
+            session_id=session_obj.id,
+            audio_seconds=round(max(1.0, len(text) / 14.0), 2),
+            estimated_cost_usd=float(meta.get("estimated_cost_usd", 0.0)),
+            latency_ms=int(meta.get("latency_ms", 0)),
+            status="ok",
+        )
+        return {
+            "audio_b64": base64.b64encode(audio_bytes).decode("ascii"),
+            "mime_type": "audio/mpeg",
+            "voice": str(meta.get("voice", "coral")),
+            "model": str(meta.get("model", "gpt-4o-mini-tts")),
+            "latency_ms": int(meta.get("latency_ms", 0)),
+        }
+
+    async def launch_mock_evaluation(
+        self,
+        *,
+        db: Session,
+        session_obj: InterviewSession,
+        question: Question,
+        candidate_answer: str,
+        source: str = "manual",
+        record_transcript: bool = True,
+    ) -> None:
+        """Persist optional candidate turn and stream accuracy/grounding evaluation."""
+        from app.database.session import SessionLocal
+
+        cleaned = candidate_answer.strip()
+        if not cleaned:
+            return
+
+        if record_transcript:
+            tr = Transcript(
+                session_id=session_obj.id,
+                source=source,
+                speaker_label="candidate",
+                text=cleaned,
+                is_final=True,
+                provider="manual" if source == "manual" else "openai",
+                model="mock_practice",
+            )
+            db.add(tr)
+            db.commit()
+            db.refresh(tr)
+            await self.emit(
+                session_obj.id,
+                build_ws_event(
+                    "transcript.final",
+                    session_obj.id,
+                    TranscriptEventPayload(
+                        transcript_id=tr.id,
+                        source=source,  # type: ignore[arg-type]
+                        speaker_label="candidate",
+                        text=cleaned,
+                        is_final=True,
+                        provider=tr.provider,
+                        model=tr.model,
+                    ),
+                ),
+            )
+
+        prev_task = self.active_tasks.get(session_obj.id)
+        if prev_task and not prev_task.done():
+            self.orchestrator.cancel_session_generation(session_obj.id)
+
+        async def _eval_runner() -> None:
+            edb = SessionLocal()
+            try:
+                eq = edb.get(Question, question.id)
+                if not eq:
+                    return
+                await self.orchestrator.evaluate_candidate_answer_stream(
+                    db=edb,
+                    question=eq,
+                    candidate_answer=cleaned,
+                    emit_event=lambda ev: self.emit(session_obj.id, ev),
+                )
+            finally:
+                edb.close()
+
+        task = asyncio.create_task(_eval_runner())
+        self.active_tasks[session_obj.id] = task
 
 
 services = RuntimeServices()

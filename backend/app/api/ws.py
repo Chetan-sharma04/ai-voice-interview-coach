@@ -11,8 +11,8 @@ from sqlalchemy import select
 from app.config import settings
 from app.database.session import SessionLocal
 from app.llm.openai_client import OpenAINotConfiguredError
-from app.models.entities import AppSetting, InterviewSession, Question
-from app.schemas.events import AudioErrorPayload, build_ws_event
+from app.models.entities import AppSetting, InterviewSession, Question, Transcript
+from app.schemas.events import AudioErrorPayload, TranscriptEventPayload, build_ws_event
 from app.sessions.manager import services
 
 logger = logging.getLogger("interview_copilot.api.ws")
@@ -69,6 +69,7 @@ async def session_websocket(websocket: WebSocket, session_id: str) -> None:
                                 session_obj,
                                 utt,
                                 auto_generate_override=payload.get("auto_generate_answer"),
+                                evaluate_question_id=payload.get("evaluate_question_id"),
                             )
                         if source in ("microphone", "system_audio"):
                             pipeline.health.set_active(source, False)
@@ -175,6 +176,7 @@ async def _transcribe_and_dispatch(
     session_obj: InterviewSession,
     utt,
     auto_generate_override: bool | None = None,
+    evaluate_question_id: str | None = None,
 ) -> None:
     try:
         stt = await services.transcription.transcribe_pcm16(
@@ -185,6 +187,54 @@ async def _transcribe_and_dispatch(
             is_final=utt.is_final,
         )
         if stt.text:
+            # In Mock Interviewer voice flow, candidate mic answers evaluate the active question directly
+            if evaluate_question_id and utt.is_final and utt.source == "microphone":
+                tr = Transcript(
+                    session_id=session_obj.id,
+                    source=utt.source,
+                    speaker_label="candidate",
+                    text=stt.text.strip(),
+                    is_final=True,
+                    start_ms=utt.start_ms,
+                    end_ms=utt.end_ms,
+                    confidence=stt.confidence,
+                    provider=stt.provider,
+                    model=stt.model,
+                )
+                db.add(tr)
+                db.commit()
+                db.refresh(tr)
+                await services.emit(
+                    session_obj.id,
+                    build_ws_event(
+                        "transcript.final",
+                        session_obj.id,
+                        TranscriptEventPayload(
+                            transcript_id=tr.id,
+                            source="microphone",
+                            speaker_label="candidate",
+                            text=tr.text,
+                            is_final=True,
+                            start_ms=utt.start_ms,
+                            end_ms=utt.end_ms,
+                            confidence=stt.confidence,
+                            provider=stt.provider,
+                            model=stt.model,
+                        ),
+                    ),
+                )
+                target_q = db.get(Question, str(evaluate_question_id))
+                if target_q and target_q.session_id == session_obj.id:
+                    await services.launch_mock_evaluation(
+                        db=db,
+                        session_obj=session_obj,
+                        question=target_q,
+                        candidate_answer=tr.text,
+                        source="microphone",
+                        record_transcript=False,
+                    )
+                return
+
             setting_row = db.scalar(
                 select(AppSetting).where(AppSetting.key == "auto_generate_answers")
             )

@@ -1,8 +1,8 @@
 {
-  "name": "interview-copilot-desktop",
+  "name": "ai-voice-interview-coach-desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "Local-first macOS Desktop AI Interview Preparation & Permitted Assistance App",
+  "description": "Local-first macOS Desktop AI Voice Interview Coach & Practice Evaluator",
   "main": "dist-electron/main/index.js",
   "scripts": {
     "dev:vite": "vite --port 5173 --strictPort",
@@ -15,7 +15,7 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "package:mac:dir": "npm run build && npm run build:native && electron-builder --mac dir && codesign --force --deep --sign - \"release/mac-arm64/Interview Copilot.app\"",
+    "package:mac:dir": "npm run build && npm run build:native && electron-builder --mac dir && codesign --force --deep --sign - \"release/mac-arm64/AI Voice Interview Coach.app\"",
     "package:mac": "npm run build && npm run build:native && electron-builder --mac"
   },
   "dependencies": {
@@ -42,8 +42,8 @@
     "wait-on": "^8.0.1"
   },
   "build": {
-    "appId": "com.interviewcopilot.desktop",
-    "productName": "Interview Copilot",
+    "appId": "com.aivoiceinterviewcoach.desktop",
+    "productName": "AI Voice Interview Coach",
     "directories": {
       "output": "release"
     },

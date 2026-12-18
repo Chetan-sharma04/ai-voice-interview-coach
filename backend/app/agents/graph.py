@@ -1,17 +1,30 @@
-"""LangGraph StateGraph orchestrating question analysis, RAG retrieval, and streamed OpenAI Responses."""
+"""LangGraph StateGraphs orchestrating mock question generation, RAG grounding, evaluation & streaming."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import time
+from collections.abc import Callable
 from typing import Any, TypedDict
 
 from langgraph.graph import END, StateGraph
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.agents.parser import compute_retrieval_confidence, parse_structured_sections
-from app.agents.prompts import build_instructions
+from app.agents.parser import (
+    compute_retrieval_confidence,
+    parse_evaluation_markdown,
+    parse_structured_sections,
+)
+from app.agents.prompts import (
+    build_instructions,
+    build_interview_plan_instructions,
+    build_mock_evaluator_instructions,
+    build_mock_question_instructions,
+)
 from app.config import settings
+from app.intelligence.detector import question_hash
 from app.llm.openai_client import (
     GenerationCancelledError,
     OpenAINotConfiguredError,
@@ -19,7 +32,14 @@ from app.llm.openai_client import (
     get_setting_str,
     record_model_usage,
 )
-from app.models.entities import AnswerSuggestion, Question
+from app.models.entities import (
+    AnswerSuggestion,
+    InterviewSession,
+    KnowledgeChunk,
+    KnowledgeDocument,
+    ProjectProfile,
+    Question,
+)
 from app.rag.chroma_store import ChromaKnowledgeStore
 from app.schemas.events import (
     AnswerCompletedPayload,
@@ -49,8 +69,23 @@ class InterviewAgentState(TypedDict, total=False):
     prompt_input: str
 
 
+def _hits_to_refs(hits: list[RetrievalHit]) -> list[dict[str, Any]]:
+    return [
+        {
+            "chunk_id": h.chunk_id,
+            "source_type": h.source_type,
+            "title": h.title,
+            "doc_category": h.doc_category,
+            "section_title": h.section_title,
+            "similarity_score": h.similarity_score,
+            "snippet": h.content[:260],
+        }
+        for h in hits
+    ]
+
+
 class InterviewCopilotOrchestrator:
-    """LangGraph workflow + streaming OpenAI Responses executor with cancellation registry."""
+    """LangGraph workflows + streaming OpenAI Responses executor with cancellation registry."""
 
     def __init__(
         self,
@@ -78,10 +113,6 @@ class InterviewCopilotOrchestrator:
             return {"engine": engine}
 
         async def retrieve_evidence(state: InterviewAgentState) -> InterviewAgentState:
-            from sqlalchemy import select as sa_select
-
-            from app.models.entities import KnowledgeChunk, KnowledgeDocument
-
             query = state["question_text"]
             lower_q = query.lower()
             ctx = state.get("context_summary")
@@ -106,9 +137,8 @@ class InterviewCopilotOrchestrator:
                 doc_category="resume" if is_resume_intro else None,
             )
             if is_resume_intro:
-                # Guarantee full verified resume chunks are attached for intro/background answers
                 resume_rows = db.execute(
-                    sa_select(KnowledgeChunk, KnowledgeDocument)
+                    select(KnowledgeChunk, KnowledgeDocument)
                     .join(KnowledgeDocument, KnowledgeChunk.document_id == KnowledgeDocument.id)
                     .where(KnowledgeDocument.doc_category == "resume")
                     .order_by(KnowledgeChunk.chunk_index.asc())
@@ -133,8 +163,6 @@ class InterviewCopilotOrchestrator:
                         seen_cids.add(chunk.chroma_id)
                 hits = hits[:5]
             else:
-                # For technical/system_design questions, also ensure top matching project profiles
-                # and resume summary context are available so answers carry real architect proof.
                 prof_hits = await orchestrator.rag_store.search(
                     query=query, db=db, top_k=2, doc_category="project"
                 )
@@ -145,23 +173,12 @@ class InterviewCopilotOrchestrator:
                         seen_cids.add(ph.chunk_id)
                 hits = hits[:6]
 
-            scores = [h.similarity_score for h in hits]
-            conf_label, conf_score = compute_retrieval_confidence(scores)
-            refs = [
-                {
-                    "chunk_id": h.chunk_id,
-                    "source_type": h.source_type,
-                    "title": h.title,
-                    "doc_category": h.doc_category,
-                    "section_title": h.section_title,
-                    "similarity_score": h.similarity_score,
-                    "snippet": h.content[:260],
-                }
-                for h in hits
-            ]
+            conf_label, conf_score = compute_retrieval_confidence(
+                [h.similarity_score for h in hits]
+            )
             return {
                 "evidence_hits": [h.model_dump() for h in hits],
-                "evidence_refs": refs,
+                "evidence_refs": _hits_to_refs(hits),
                 "confidence": conf_label,
                 "confidence_score": conf_score,
             }
@@ -172,19 +189,16 @@ class InterviewCopilotOrchestrator:
             instructions = build_instructions(
                 engine, subcategory=sub, question_text=state["question_text"]
             )
-
-            evidence_blocks: list[str] = []
-            for idx, hit in enumerate(state.get("evidence_hits", []), start=1):
-                evidence_blocks.append(
-                    f"[Evidence {idx} | {hit.get('title')} ({hit.get('doc_category')}) | "
-                    f"score={hit.get('similarity_score')}]\n{hit.get('content')}"
-                )
+            evidence_blocks = [
+                f"[Evidence {idx} | {hit.get('title')} ({hit.get('doc_category')}) | "
+                f"score={hit.get('similarity_score')}]\n{hit.get('content')}"
+                for idx, hit in enumerate(state.get("evidence_hits", []), start=1)
+            ]
             evidence_text = (
                 "\n\n".join(evidence_blocks)
                 if evidence_blocks
                 else "No matching personal documents or project profiles retrieved. Rely strictly on general engineering principles and state clearly that no personal project match was retrieved."
             )
-
             parts = [
                 f"Interview Question ({state.get('category', 'technical')}):",
                 state["question_text"],
@@ -194,13 +208,11 @@ class InterviewCopilotOrchestrator:
             if state.get("context_summary"):
                 parts.append(f"Conversation Context:\n{state['context_summary']}")
             parts.append(f"Retrieved Personal & Project Evidence:\n{evidence_text}")
-
             return {
                 "instructions": instructions,
                 "prompt_input": "\n\n".join(parts),
             }
 
-        # pyrefly: ignore[bad-specialization]
         builder = StateGraph(InterviewAgentState)
         builder.add_node("prepare_route", prepare_route)
         builder.add_node("retrieve_evidence", retrieve_evidence)
@@ -211,40 +223,89 @@ class InterviewCopilotOrchestrator:
         builder.add_edge("compose_prompt", END)
         return builder.compile()
 
-    async def generate_answer_stream(
+    def _build_eval_graph(self, db: Session):
+        orchestrator = self
+
+        async def retrieve_eval_evidence(state: InterviewAgentState) -> InterviewAgentState:
+            q_text = state["question_text"]
+            cand_ans = str(state.get("prompt_input", ""))
+            rag_query = f"{q_text}\nCandidate mentioned: {cand_ans[:350]}"
+            hits: list[RetrievalHit] = await orchestrator.rag_store.search(
+                query=rag_query, db=db, top_k=5
+            )
+            seen = {h.chunk_id for h in hits}
+            for cat in ("job_description", "resume", "project"):
+                extra_hits = await orchestrator.rag_store.search(
+                    query=rag_query, db=db, top_k=2, doc_category=cat
+                )
+                for eh in extra_hits:
+                    if eh.chunk_id not in seen:
+                        hits.append(eh)
+                        seen.add(eh.chunk_id)
+            hits = hits[:8]
+            return {
+                "evidence_hits": [h.model_dump() for h in hits],
+                "evidence_refs": _hits_to_refs(hits),
+            }
+
+        async def compose_eval_prompt(state: InterviewAgentState) -> InterviewAgentState:
+            cand_ans = str(state.get("prompt_input", ""))
+            instructions = build_mock_evaluator_instructions(
+                state.get("category", "technical"),
+                state["question_text"],
+            )
+            blocks = [
+                f"[Evidence {idx} | {hit.get('title')} ({hit.get('doc_category')})]\n{hit.get('content')}"
+                for idx, hit in enumerate(state.get("evidence_hits", []), start=1)
+            ]
+            evidence_text = (
+                "\n\n".join(blocks)
+                if blocks
+                else "No uploaded resume/JD/project documents retrieved; evaluate strictly on engineering correctness."
+            )
+            sections = [
+                f"Interview Question ({state.get('category', 'technical')}):\n{state['question_text']}",
+            ]
+            if state.get("context_summary"):
+                sections.append(f"Interviewer Rubric / Expected Concepts:\n{state['context_summary']}")
+            sections.append(f"Candidate's Actual Spoken / Written Answer:\n{cand_ans}")
+            sections.append(f"Verified Resume, JD & Project Portfolio Evidence:\n{evidence_text}")
+            return {
+                "instructions": instructions,
+                "prompt_input": "\n\n".join(sections),
+            }
+
+        builder = StateGraph(InterviewAgentState)
+        builder.add_node("retrieve_eval_evidence", retrieve_eval_evidence)
+        builder.add_node("compose_eval_prompt", compose_eval_prompt)
+        builder.set_entry_point("retrieve_eval_evidence")
+        builder.add_edge("retrieve_eval_evidence", "compose_eval_prompt")
+        builder.add_edge("compose_eval_prompt", END)
+        return builder.compile()
+
+    async def _stream_to_answer(
         self,
         *,
         db: Session,
         question: Question,
+        engine: str,
+        model: str,
+        instructions: str,
+        prompt_input: str | list[dict[str, Any]],
+        evidence_refs: list[dict[str, Any]],
+        operation: str,
+        temperature: float,
+        error_code: str,
         emit_event,
-        coding_language: str | None = None,
+        initial_confidence: tuple[str, float] = ("medium", 0.5),
+        finalize_structured: Callable[[str], tuple[dict[str, Any], str, float]] | None = None,
     ) -> AnswerSuggestion:
-        """Run LangGraph planning/RAG, stream Responses API deltas, and persist suggestion."""
-        # Cancel any prior in-flight generation in this session cleanly
+        """Shared Responses API streaming loop with cancellation, usage ledger, and WS events."""
         self.cancel_session_generation(question.session_id)
         cancel_event = asyncio.Event()
         self._cancel_events[question.session_id] = cancel_event
 
-        compiled = self._build_graph(db)
-        plan_state: InterviewAgentState = await compiled.ainvoke(
-            {
-                "session_id": question.session_id,
-                "question_id": question.id,
-                "question_text": question.question_text,
-                "category": question.category,
-                "subcategory": question.subcategory,
-                "is_follow_up": question.is_follow_up,
-                "context_summary": question.context_summary,
-                "coding_language": coding_language,
-            }
-        )
-
-        engine = plan_state.get("engine", "answer")
-        model = get_setting_str(db, "openai_responses_model", settings.openai_responses_model)
-        evidence_refs = plan_state.get("evidence_refs", [])
-        confidence = plan_state.get("confidence", "medium")
-        confidence_score = float(plan_state.get("confidence_score", 0.5))
-
+        conf_label, conf_score = initial_confidence
         question.status = "answering"
         answer = AnswerSuggestion(
             session_id=question.session_id,
@@ -255,8 +316,8 @@ class InterviewCopilotOrchestrator:
             full_markdown="",
             structured_json={"engine": engine, "sections": {}},
             evidence_refs_json=evidence_refs,
-            confidence=confidence,
-            confidence_score=confidence_score,
+            confidence=conf_label,
+            confidence_score=conf_score,
             status="streaming",
         )
         db.add(answer)
@@ -281,9 +342,10 @@ class InterviewCopilotOrchestrator:
         try:
             async for chunk in self.openai_client.stream_response(
                 db=db,
-                instructions=plan_state["instructions"],
-                input_text=plan_state["prompt_input"],
+                instructions=instructions,
+                input_text=prompt_input,
                 model=model,
+                temperature=temperature,
                 cancel_event=cancel_event,
             ):
                 if not chunk.done:
@@ -300,57 +362,65 @@ class InterviewCopilotOrchestrator:
                             ),
                         )
                     )
+                    continue
+
+                full_text = chunk.full_text or accumulated
+                if finalize_structured:
+                    structured, final_conf_label, final_conf_score = finalize_structured(full_text)
                 else:
-                    full_text = chunk.full_text or accumulated
                     structured = parse_structured_sections(full_text, engine=engine)
-                    answer.full_markdown = full_text
-                    answer.direct_answer = structured.get("direct_answer", "")
-                    answer.structured_json = structured
-                    answer.status = "completed"
-                    answer.latency_ms = chunk.latency_ms or int((time.monotonic() - t0) * 1000)
-                    question.status = "answered"
-                    db.commit()
-                    db.refresh(answer)
+                    final_conf_label, final_conf_score = conf_label, conf_score
 
-                    usage_row = record_model_usage(
-                        db,
-                        operation="responses",
-                        model=model,
-                        session_id=question.session_id,
-                        question_id=question.id,
-                        input_tokens=chunk.input_tokens,
-                        output_tokens=chunk.output_tokens,
-                        total_tokens=chunk.total_tokens,
-                        latency_ms=answer.latency_ms,
-                        status="ok",
-                    )
+                answer.full_markdown = full_text
+                answer.direct_answer = structured.get("direct_answer", "")
+                answer.structured_json = structured
+                answer.confidence = final_conf_label
+                answer.confidence_score = final_conf_score
+                answer.status = "completed"
+                answer.latency_ms = chunk.latency_ms or int((time.monotonic() - t0) * 1000)
+                question.status = "answered"
+                db.commit()
+                db.refresh(answer)
 
-                    await emit_event(
-                        build_ws_event(
-                            "answer.completed",
-                            question.session_id,
-                            AnswerCompletedPayload(
-                                answer_id=answer.id,
-                                question_id=question.id,
-                                engine=engine,  # type: ignore[arg-type]
-                                model=model,
-                                direct_answer=answer.direct_answer or "",
-                                full_markdown=answer.full_markdown,
-                                structured_json=structured,
-                                evidence_refs=evidence_refs,
-                                confidence=confidence,  # type: ignore[arg-type]
-                                confidence_score=confidence_score,
-                                latency_ms=answer.latency_ms,
-                                usage={
-                                    "input_tokens": usage_row.input_tokens,
-                                    "output_tokens": usage_row.output_tokens,
-                                    "total_tokens": usage_row.total_tokens,
-                                    "estimated_cost_usd": usage_row.estimated_cost_usd,
-                                },
-                            ),
-                        )
+                usage_row = record_model_usage(
+                    db,
+                    operation=operation,
+                    model=model,
+                    session_id=question.session_id,
+                    question_id=question.id,
+                    input_tokens=chunk.input_tokens,
+                    output_tokens=chunk.output_tokens,
+                    total_tokens=chunk.total_tokens,
+                    latency_ms=answer.latency_ms,
+                    status="ok",
+                )
+
+                await emit_event(
+                    build_ws_event(
+                        "answer.completed",
+                        question.session_id,
+                        AnswerCompletedPayload(
+                            answer_id=answer.id,
+                            question_id=question.id,
+                            engine=engine,  # type: ignore[arg-type]
+                            model=model,
+                            direct_answer=answer.direct_answer or "",
+                            full_markdown=answer.full_markdown,
+                            structured_json=structured,
+                            evidence_refs=evidence_refs,
+                            confidence=final_conf_label,  # type: ignore[arg-type]
+                            confidence_score=final_conf_score,
+                            latency_ms=answer.latency_ms,
+                            usage={
+                                "input_tokens": usage_row.input_tokens,
+                                "output_tokens": usage_row.output_tokens,
+                                "total_tokens": usage_row.total_tokens,
+                                "estimated_cost_usd": usage_row.estimated_cost_usd,
+                            },
+                        ),
                     )
-                    return answer
+                )
+                return answer
             return answer
 
         except GenerationCancelledError as exc:
@@ -367,7 +437,7 @@ class InterviewCopilotOrchestrator:
                         answer_id=answer.id,
                         question_id=question.id,
                         code="CANCELLED",
-                        message="Answer generation was cancelled.",
+                        message="Generation was cancelled.",
                     ),
                 )
             )
@@ -399,7 +469,7 @@ class InterviewCopilotOrchestrator:
             db.commit()
             record_model_usage(
                 db,
-                operation="responses",
+                operation=operation,
                 model=model,
                 session_id=question.session_id,
                 question_id=question.id,
@@ -413,15 +483,58 @@ class InterviewCopilotOrchestrator:
                     AnswerErrorPayload(
                         answer_id=answer.id,
                         question_id=question.id,
-                        code="OPENAI_RESPONSE_ERROR",
-                        message=f"OpenAI response generation failed: {exc}",
+                        code=error_code,
+                        message=f"OpenAI request failed: {exc}",
                     ),
                 )
             )
             return answer
+
         finally:
             if self._cancel_events.get(question.session_id) is cancel_event:
                 self._cancel_events.pop(question.session_id, None)
+
+    async def generate_answer_stream(
+        self,
+        *,
+        db: Session,
+        question: Question,
+        emit_event,
+        coding_language: str | None = None,
+    ) -> AnswerSuggestion:
+        """Run LangGraph planning/RAG, stream Responses API deltas, and persist ideal answer."""
+        compiled = self._build_graph(db)
+        plan_state: InterviewAgentState = await compiled.ainvoke(
+            {
+                "session_id": question.session_id,
+                "question_id": question.id,
+                "question_text": question.question_text,
+                "category": question.category,
+                "subcategory": question.subcategory,
+                "is_follow_up": question.is_follow_up,
+                "context_summary": question.context_summary,
+                "coding_language": coding_language,
+            }
+        )
+        engine = plan_state.get("engine", "answer")
+        model = get_setting_str(db, "openai_responses_model", settings.openai_responses_model)
+        return await self._stream_to_answer(
+            db=db,
+            question=question,
+            engine=engine,
+            model=model,
+            instructions=plan_state["instructions"],
+            prompt_input=plan_state["prompt_input"],
+            evidence_refs=plan_state.get("evidence_refs", []),
+            operation="responses",
+            temperature=0.3,
+            error_code="OPENAI_RESPONSE_ERROR",
+            emit_event=emit_event,
+            initial_confidence=(
+                plan_state.get("confidence", "medium"),
+                float(plan_state.get("confidence_score", 0.5)),
+            ),
+        )
 
     async def generate_vision_answer_stream(
         self,
@@ -432,50 +545,13 @@ class InterviewCopilotOrchestrator:
         prompt_hint: str,
         emit_event,
     ) -> AnswerSuggestion:
-        """Analyze a user-captured screen image via OpenAI Responses API multimodal input."""
-        self.cancel_session_generation(question.session_id)
-        cancel_event = asyncio.Event()
-        self._cancel_events[question.session_id] = cancel_event
-
+        """Analyze an image via OpenAI Responses API multimodal input."""
         model = get_setting_str(db, "openai_responses_model", settings.openai_responses_model)
         instructions = build_instructions("coding", question_text=prompt_hint)
         instructions += (
-            "\n\nYou are inspecting a screenshot captured by the user during an interview or "
-            "coding assessment. First briefly state the exact question/problem visible on screen, "
-            "then provide the complete optimal solution, explanation, complexity, and edge cases."
+            "\n\nInspect the provided practice problem image, restate the problem clearly, "
+            "and give the complete optimal solution, complexity, and edge cases."
         )
-
-        question.status = "answering"
-        answer = AnswerSuggestion(
-            session_id=question.session_id,
-            question_id=question.id,
-            engine="coding",
-            model=model,
-            direct_answer="",
-            full_markdown="",
-            structured_json={"engine": "coding", "sections": {}},
-            evidence_refs_json=[],
-            confidence="high",
-            confidence_score=0.88,
-            status="streaming",
-        )
-        db.add(answer)
-        db.commit()
-        db.refresh(answer)
-
-        await emit_event(
-            build_ws_event(
-                "answer.started",
-                question.session_id,
-                AnswerStartedPayload(
-                    answer_id=answer.id,
-                    question_id=question.id,
-                    engine="coding",
-                    model=model,
-                ),
-            )
-        )
-
         multimodal_input = [
             {
                 "role": "user",
@@ -483,7 +559,7 @@ class InterviewCopilotOrchestrator:
                     {
                         "type": "input_text",
                         "text": prompt_hint
-                        or "Read the coding, SQL, or technical question shown in this screen capture and provide a clear, complete solution.",
+                        or "Read the coding, SQL, or technical question shown in this image and provide a clear, complete solution.",
                     },
                     {
                         "type": "input_image",
@@ -493,101 +569,369 @@ class InterviewCopilotOrchestrator:
                 ],
             }
         ]
+        return await self._stream_to_answer(
+            db=db,
+            question=question,
+            engine="coding",
+            model=model,
+            instructions=instructions,
+            prompt_input=multimodal_input,
+            evidence_refs=[],
+            operation="responses_vision",
+            temperature=0.25,
+            error_code="VISION_RESPONSE_ERROR",
+            emit_event=emit_event,
+            initial_confidence=("high", 0.88),
+        )
 
-        t0 = time.monotonic()
-        accumulated = ""
-        try:
-            async for chunk in self.openai_client.stream_response(
-                db=db,
-                instructions=instructions,
-                input_text=multimodal_input,
-                model=model,
-                cancel_event=cancel_event,
-            ):
-                if not chunk.done:
-                    accumulated += chunk.delta
-                    await emit_event(
-                        build_ws_event(
-                            "answer.delta",
-                            question.session_id,
-                            AnswerDeltaPayload(
-                                answer_id=answer.id,
-                                question_id=question.id,
-                                delta=chunk.delta,
-                                accumulated_text=accumulated,
-                            ),
-                        )
-                    )
-                else:
-                    full_text = chunk.full_text or accumulated
-                    structured = parse_structured_sections(full_text, engine="coding")
-                    answer.full_markdown = full_text
-                    answer.direct_answer = structured.get("direct_answer", "")
-                    answer.structured_json = structured
-                    answer.status = "completed"
-                    answer.latency_ms = chunk.latency_ms or int((time.monotonic() - t0) * 1000)
-                    question.status = "answered"
-                    db.commit()
-                    db.refresh(answer)
-
-                    usage_row = record_model_usage(
-                        db,
-                        operation="responses_vision",
-                        model=model,
-                        session_id=question.session_id,
-                        question_id=question.id,
-                        input_tokens=chunk.input_tokens,
-                        output_tokens=chunk.output_tokens,
-                        total_tokens=chunk.total_tokens,
-                        latency_ms=answer.latency_ms,
-                        status="ok",
-                    )
-
-                    await emit_event(
-                        build_ws_event(
-                            "answer.completed",
-                            question.session_id,
-                            AnswerCompletedPayload(
-                                answer_id=answer.id,
-                                question_id=question.id,
-                                engine="coding",
-                                model=model,
-                                direct_answer=answer.direct_answer or "",
-                                full_markdown=answer.full_markdown,
-                                structured_json=structured,
-                                evidence_refs=[],
-                                confidence="high",
-                                confidence_score=0.88,
-                                latency_ms=answer.latency_ms,
-                                usage={
-                                    "input_tokens": usage_row.input_tokens,
-                                    "output_tokens": usage_row.output_tokens,
-                                    "total_tokens": usage_row.total_tokens,
-                                    "estimated_cost_usd": usage_row.estimated_cost_usd,
-                                },
-                            ),
-                        )
-                    )
-                    return answer
-            return answer
-        except Exception as exc:
-            answer.status = "error"
-            answer.error_message = str(exc)
-            question.status = "error"
-            db.commit()
-            await emit_event(
-                build_ws_event(
-                    "answer.error",
-                    question.session_id,
-                    AnswerErrorPayload(
-                        answer_id=answer.id,
-                        question_id=question.id,
-                        code="VISION_RESPONSE_ERROR",
-                        message=f"Screen analysis failed: {exc}",
-                    ),
+    def _collect_spread_chunks(
+        self, db: Session, doc_categories: tuple[str, ...], max_chunks: int = 10
+    ) -> list[str]:
+        docs = list(
+            db.scalars(
+                select(KnowledgeDocument)
+                .where(KnowledgeDocument.doc_category.in_(doc_categories))
+                .order_by(KnowledgeDocument.created_at.desc())
+            ).all()
+        )
+        snippets: list[str] = []
+        for doc in docs:
+            meta = doc.extracted_metadata_json or {}
+            skills = meta.get("skills_detected") or []
+            if skills:
+                snippets.append(
+                    f"[{doc.title} ({doc.doc_category}) | Extracted Skills: {', '.join(str(s) for s in skills[:30])}]"
                 )
+            chunks = list(
+                db.scalars(
+                    select(KnowledgeChunk)
+                    .where(KnowledgeChunk.document_id == doc.id)
+                    .order_by(KnowledgeChunk.chunk_index.asc())
+                ).all()
             )
-            return answer
-        finally:
-            if self._cancel_events.get(question.session_id) is cancel_event:
-                self._cancel_events.pop(question.session_id, None)
+            if not chunks:
+                continue
+            if len(chunks) <= max_chunks:
+                selected = chunks
+            else:
+                # Sample evenly across entire document (start, middle, projects, end)
+                step = (len(chunks) - 1) / float(max_chunks - 1)
+                indices = sorted({round(i * step) for i in range(max_chunks)})
+                selected = [chunks[i] for i in indices]
+            for ch in selected:
+                snippets.append(f"[{doc.title} · {ch.section_title or f'Chunk {ch.chunk_index}'}]\n{ch.content[:800]}")
+        return snippets
+
+    def _gather_candidate_dossier(
+        self, db: Session, *, extra_jd_text: str | None = None
+    ) -> str:
+        sections: list[str] = []
+
+        jd_chunks = self._collect_spread_chunks(db, ("job_description",), max_chunks=8)
+        if extra_jd_text and extra_jd_text.strip():
+            sections.append(f"TARGET JOB DESCRIPTION (Current Session):\n{extra_jd_text.strip()[:4500]}")
+        elif jd_chunks:
+            sections.append("UPLOADED JOB DESCRIPTIONS:\n" + "\n\n".join(jd_chunks[:10]))
+        else:
+            sections.append(
+                "TARGET JOB DESCRIPTION: None uploaded yet—focus deeply on the Resume and Project Portfolio below."
+            )
+
+        resume_chunks = self._collect_spread_chunks(db, ("resume",), max_chunks=10)
+        if resume_chunks:
+            sections.append("UPLOADED CANDIDATE RESUME / CV:\n" + "\n\n".join(resume_chunks[:12]))
+
+        other_docs = self._collect_spread_chunks(db, ("project", "general"), max_chunks=8)
+        if other_docs:
+            sections.append("UPLOADED PROJECT & REFERENCE DOCUMENTS:\n" + "\n\n".join(other_docs[:10]))
+
+        profiles = list(db.scalars(select(ProjectProfile).order_by(ProjectProfile.name.asc())).all())
+        if profiles:
+            prof_lines = [
+                (
+                    f"- {p.name} ({p.domain} | {p.cloud_platform}): {p.business_problem} "
+                    f"Implemented: {', '.join(p.implemented_architecture_json[:5])}. "
+                    f"Focus: {', '.join(p.interview_focus_json[:3])}."
+                )
+                for p in profiles
+            ]
+            sections.append("PORTFOLIO PROJECT PROFILES:\n" + "\n".join(prof_lines))
+
+        return "\n\n".join(sections)
+
+    async def prepare_interview_plan(
+        self,
+        *,
+        db: Session,
+        session_obj: InterviewSession,
+        count: int = 6,
+        extra_jd_text: str | None = None,
+    ) -> tuple[list[Question], dict[str, Any]]:
+        """Read full Resume + JD + Uploaded Docs and prepare an entire sequenced interview plan."""
+        dossier = self._gather_candidate_dossier(db, extra_jd_text=extra_jd_text)
+        instructions = build_interview_plan_instructions(
+            session_type=session_obj.session_type,
+            role_title=session_obj.role_title,
+            company=session_obj.company,
+            count=count,
+        )
+        model = get_setting_str(db, "openai_responses_model", settings.openai_responses_model)
+        prompt_input = (
+            f"Session Title: {session_obj.title}\n"
+            f"Target Role: {session_obj.role_title or 'Principal AI Architect'}\n"
+            f"Company: {session_obj.company or 'Not specified'}\n\n"
+            f"{dossier}"
+        )
+        raw_json, usage = await self.openai_client.create_response(
+            db=db,
+            instructions=instructions,
+            input_text=prompt_input,
+            model=model,
+            temperature=0.35,
+            max_output_tokens=1600,
+        )
+        record_model_usage(
+            db,
+            operation="interview_plan",
+            model=usage["model"],
+            session_id=session_obj.id,
+            input_tokens=usage["input_tokens"],
+            output_tokens=usage["output_tokens"],
+            total_tokens=usage["total_tokens"],
+            latency_ms=usage["latency_ms"],
+            status="ok",
+        )
+
+        cleaned = raw_json.strip()
+        if cleaned.startswith("```"):
+            cleaned = cleaned.strip("`").lstrip("json").strip()
+        try:
+            parsed = json.loads(cleaned)
+        except json.JSONDecodeError:
+            parsed = {"questions": [], "prep_summary": cleaned[:300]}
+
+        prep_brief = {
+            "candidate_skills": [str(s) for s in parsed.get("candidate_skills", []) if str(s).strip()],
+            "jd_focus_areas": [str(s) for s in parsed.get("jd_focus_areas", []) if str(s).strip()],
+            "prep_summary": str(parsed.get("prep_summary", "") or "").strip(),
+        }
+
+        raw_questions = parsed.get("questions") or []
+        created: list[Question] = []
+        existing_count = len(session_obj.questions)
+        for idx, item in enumerate(raw_questions[:count]):
+            if not isinstance(item, dict):
+                continue
+            q_text = str(item.get("question_text", "")).strip()
+            if not q_text:
+                continue
+            raw_cat = str(item.get("category", "technical")).lower()
+            category = (
+                raw_cat if raw_cat in ("hr", "technical", "coding", "system_design") else "technical"
+            )
+            subcategory = str(item.get("subcategory", "") or "dossier_prepared")
+            basis = str(item.get("source_basis", "") or "").strip()
+            expected = [str(c) for c in item.get("expected_concepts", []) if str(c).strip()]
+            ctx_parts = []
+            if basis:
+                ctx_parts.append(f"Basis: {basis}")
+            if expected:
+                ctx_parts.append("Expected key concepts: " + "; ".join(expected))
+
+            q = Question(
+                session_id=session_obj.id,
+                question_text=q_text,
+                normalized_hash=question_hash(f"{q_text}:{existing_count + idx}"),
+                category=category,
+                subcategory=subcategory,
+                is_follow_up=False,
+                context_summary="\n".join(ctx_parts) if ctx_parts else None,
+                confidence=0.95,
+                status="classified" if idx == 0 else "prepared",
+            )
+            db.add(q)
+            created.append(q)
+
+        # Save brief inside analytics_json safely
+        existing_analytics = dict(session_obj.analytics_json or {})
+        existing_analytics["prep_brief"] = prep_brief
+        session_obj.analytics_json = existing_analytics
+        db.commit()
+        for q in created:
+            db.refresh(q)
+        return created, prep_brief
+
+    async def generate_mock_question(
+        self,
+        *,
+        db: Session,
+        session_obj: InterviewSession,
+        focus: str | None = None,
+        parent_question_id: str | None = None,
+    ) -> tuple[Question, str]:
+        """Generate a comprehensive Resume + JD + Portfolio grounded interview question."""
+        asked_rows = list(
+            db.scalars(
+                select(Question)
+                .where(Question.session_id == session_obj.id)
+                .order_by(Question.created_at.asc())
+            ).all()
+        )
+        parent_q = db.get(Question, parent_question_id) if parent_question_id else None
+        dossier = self._gather_candidate_dossier(db)
+
+        parts: list[str] = [
+            f"Target Role: {session_obj.role_title or 'Principal AI Architect'}",
+            f"Company: {session_obj.company or 'Not specified'}",
+            f"Questions Already Asked ({len(asked_rows)}):",
+        ]
+        if asked_rows:
+            parts.append("\n".join(f"- ({q.category}) {q.question_text}" for q in asked_rows[-12:]))
+        else:
+            parts.append("- None yet (opening question — anchor specifically to Resume + JD)")
+
+        parts.append(dossier)
+
+        if parent_q:
+            last_ans = db.scalar(
+                select(AnswerSuggestion)
+                .where(AnswerSuggestion.question_id == parent_q.id)
+                .order_by(AnswerSuggestion.created_at.desc())
+                .limit(1)
+            )
+            parts.append(f"Parent Question to Follow Up On:\n{parent_q.question_text}")
+            if last_ans and isinstance(last_ans.structured_json, dict):
+                cand = last_ans.structured_json.get("candidate_answer")
+                missed = last_ans.structured_json.get("missed_points")
+                suggested_fu = last_ans.structured_json.get("follow_up_question")
+                if cand:
+                    parts.append(f"Candidate's Prior Spoken Answer:\n{cand}")
+                if missed:
+                    parts.append(f"Identified Gaps:\n{missed}")
+                if suggested_fu:
+                    parts.append(f"Coach Suggested Follow-up Direction:\n{suggested_fu}")
+
+        instructions = build_mock_question_instructions(
+            session_type=session_obj.session_type,
+            role_title=session_obj.role_title,
+            company=session_obj.company,
+            focus=focus,
+            is_follow_up=bool(parent_q),
+        )
+        model = get_setting_str(db, "openai_responses_model", settings.openai_responses_model)
+        raw_json, usage = await self.openai_client.create_response(
+            db=db,
+            instructions=instructions,
+            input_text="\n\n".join(parts),
+            model=model,
+            temperature=0.4,
+            max_output_tokens=550,
+        )
+        record_model_usage(
+            db,
+            operation="mock_question",
+            model=usage["model"],
+            session_id=session_obj.id,
+            input_tokens=usage["input_tokens"],
+            output_tokens=usage["output_tokens"],
+            total_tokens=usage["total_tokens"],
+            latency_ms=usage["latency_ms"],
+            status="ok",
+        )
+
+        cleaned = raw_json.strip()
+        if cleaned.startswith("```"):
+            cleaned = cleaned.strip("`").lstrip("json").strip()
+        try:
+            parsed = json.loads(cleaned)
+        except json.JSONDecodeError:
+            parsed = {
+                "question_text": cleaned.splitlines()[0].strip()
+                or "In Sherlook AI on Azure App Service, why did you pair Azure AI Search with PostgreSQL and how would you govern latency?",
+                "category": focus if focus in ("technical", "coding", "system_design", "hr") else "technical",
+                "subcategory": "architecture_deep_dive",
+                "source_basis": "Candidate Resume & Portfolio",
+                "expected_concepts": [],
+                "interviewer_note": "Generated from candidate dossier.",
+            }
+
+        q_text = str(parsed.get("question_text", "")).strip()
+        if not q_text:
+            q_text = "In FleetPulse Nexus, why do you separate Amazon SageMaker RUL scoring from LangGraph agent orchestration?"
+
+        raw_cat = str(parsed.get("category", "technical")).lower()
+        category = raw_cat if raw_cat in ("hr", "technical", "coding", "system_design") else "technical"
+        subcategory = str(parsed.get("subcategory", "") or "mock_practice")
+        basis = str(parsed.get("source_basis", "") or "").strip()
+        expected = [str(c) for c in parsed.get("expected_concepts", []) if str(c).strip()]
+        note = str(parsed.get("interviewer_note", "") or "")
+        ctx_parts = []
+        if basis:
+            ctx_parts.append(f"Basis: {basis}")
+        if note:
+            ctx_parts.append(note)
+        if expected:
+            ctx_parts.append("Expected key concepts: " + "; ".join(expected))
+
+        question = Question(
+            session_id=session_obj.id,
+            question_text=q_text,
+            normalized_hash=question_hash(f"{q_text}:{len(asked_rows)}"),
+            category=category,
+            subcategory=subcategory,
+            is_follow_up=bool(parent_q),
+            parent_question_id=parent_q.id if parent_q else None,
+            context_summary="\n".join(ctx_parts) if ctx_parts else None,
+            confidence=0.92,
+            status="classified",
+        )
+        db.add(question)
+        db.commit()
+        db.refresh(question)
+        return question, (basis or note)
+
+    async def evaluate_candidate_answer_stream(
+        self,
+        *,
+        db: Session,
+        question: Question,
+        candidate_answer: str,
+        emit_event,
+    ) -> AnswerSuggestion:
+        """Evaluate candidate's spoken/written mock response via LangGraph + Responses API."""
+        compiled = self._build_eval_graph(db)
+        eval_state: InterviewAgentState = await compiled.ainvoke(
+            {
+                "session_id": question.session_id,
+                "question_id": question.id,
+                "question_text": question.question_text,
+                "category": question.category,
+                "subcategory": question.subcategory,
+                "context_summary": question.context_summary,
+                "prompt_input": candidate_answer,
+            }
+        )
+        model = get_setting_str(db, "openai_responses_model", settings.openai_responses_model)
+
+        def _finalize(full_text: str) -> tuple[dict[str, Any], str, float]:
+            structured = parse_evaluation_markdown(full_text, candidate_answer=candidate_answer)
+            overall_score = float(structured.get("overall_score", 70.0))
+            conf_score = round(max(0.0, min(1.0, overall_score / 100.0)), 3)
+            conf_label = "high" if overall_score >= 80 else "medium" if overall_score >= 60 else "low"
+            return structured, conf_label, conf_score
+
+        return await self._stream_to_answer(
+            db=db,
+            question=question,
+            engine="mock_eval",
+            model=model,
+            instructions=eval_state["instructions"],
+            prompt_input=eval_state["prompt_input"],
+            evidence_refs=eval_state.get("evidence_refs", []),
+            operation="mock_evaluation",
+            temperature=0.2,
+            error_code="OPENAI_EVAL_ERROR",
+            emit_event=emit_event,
+            initial_confidence=("medium", 0.5),
+            finalize_structured=_finalize,
+        )

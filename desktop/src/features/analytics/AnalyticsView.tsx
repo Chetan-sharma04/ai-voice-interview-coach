@@ -80,7 +80,7 @@ export function AnalyticsView() {
                 Missing Concepts
               </h4>
               <ul style={{ margin: 0, paddingLeft: 18 }}>
-                {analytics.missing_concepts.map((m, i) => (
+                {(analytics.missing_concepts || []).map((m, i) => (
                   <li key={i}>{m}</li>
                 ))}
               </ul>
@@ -91,7 +91,7 @@ export function AnalyticsView() {
                 Communication Feedback
               </h4>
               <ul style={{ margin: 0, paddingLeft: 18 }}>
-                {analytics.communication_feedback.map((c, i) => (
+                {(analytics.communication_feedback || []).map((c, i) => (
                   <li key={i}>{c}</li>
                 ))}
               </ul>
@@ -102,7 +102,7 @@ export function AnalyticsView() {
                 Technical Gaps
               </h4>
               <ul style={{ margin: 0, paddingLeft: 18 }}>
-                {analytics.technical_gaps.map((g, i) => (
+                {(analytics.technical_gaps || []).map((g, i) => (
                   <li key={i}>{g}</li>
                 ))}
               </ul>
@@ -111,7 +111,7 @@ export function AnalyticsView() {
 
           <div className="card stack-sm">
             <h4 className="card-title">Actionable Improvement Plan</h4>
-            {analytics.improvement_plan.map((item, i) => (
+            {(analytics.improvement_plan || []).map((item, i) => (
               <div
                 key={i}
                 style={{

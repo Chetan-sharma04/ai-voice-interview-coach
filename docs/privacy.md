@@ -14,10 +14,10 @@
 - Raw audio frames are processed strictly inside bounded RAM buffers and explicitly zeroed/discarded immediately after transcription dispatch.
 - Zero raw audio files are written to disk (`GET /api/settings/database/stats` monitors `raw_audio_files_on_disk == 0`).
 
-## 4. Electron Hardening & Permitted-Use Boundaries
+## 4. Electron Hardening & Ethical Mock-Practice Boundaries
 - `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`.
-- Strict `Content-Security-Policy` limiting connections to `127.0.0.1:8765` and local Vite dev origin.
-- **No Stealth / No Proctoring Bypass:** `win.setContentProtection(false)` is explicitly maintained. Interview Copilot never hides from screen capture, never bypasses proctoring tools, and always shows visible recording indicators and requires explicit user audio consent (`audio_consent_granted`).
+- Strict `Content-Security-Policy` limiting connections to `127.0.0.1:8765` and local Vite dev origin (`media-src 'self' data: blob:` enabled solely for in-memory AI voice playback).
+- **Full Desktop Studio / Zero Stealth:** Launches as a standard opaque desktop window with `win.setContentProtection(false)`, zero screen-capture IPC, zero external call eavesdropping, visible mic recording indicators, and explicit user audio consent (`audio_consent_granted`).
 
 ## 5. User-Controlled Data Deletion
 - Individual sessions and uploaded knowledge documents can be deleted at any time via UI or REST (`DELETE /api/sessions/{id}`, `DELETE /api/knowledge/documents/{id}`).

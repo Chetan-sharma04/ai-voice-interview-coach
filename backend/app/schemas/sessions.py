@@ -127,6 +127,61 @@ class AskVisionRequest(BaseModel):
     prompt_hint: str | None = Field(default=None, max_length=2000)
 
 
+class MockQuestionRequest(BaseModel):
+    focus: Literal["auto", "technical", "coding", "system_design", "hr"] = "auto"
+    parent_question_id: str | None = None
+    question_id: str | None = None
+    regenerate: bool = False
+    speak: bool = True
+    voice: str | None = None
+
+
+class MockPrepareRequest(BaseModel):
+    count: int = Field(default=6, ge=2, le=12)
+    job_description_text: str | None = Field(default=None, max_length=25000)
+    speak_first: bool = True
+    voice: str | None = None
+
+
+class MockPrepareResponse(BaseModel):
+    questions: list[QuestionOut]
+    prep_brief: dict[str, Any] = Field(default_factory=dict)
+    active_question: QuestionOut | None = None
+    audio_b64: str | None = None
+    mime_type: str = "audio/mpeg"
+    voice: str | None = None
+    tts_error: str | None = None
+
+
+class MockQuestionResponse(BaseModel):
+    question: QuestionOut
+    interviewer_note: str = ""
+    audio_b64: str | None = None
+    mime_type: str = "audio/mpeg"
+    voice: str | None = None
+    tts_error: str | None = None
+
+
+class MockEvaluateRequest(BaseModel):
+    question_id: str
+    answer_text: str = Field(min_length=1, max_length=12000)
+    source: Literal["microphone", "manual"] = "manual"
+    record_transcript: bool = True
+
+
+class SpeakRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    voice: str | None = None
+
+
+class SpeakResponse(BaseModel):
+    audio_b64: str
+    mime_type: str = "audio/mpeg"
+    voice: str
+    model: str
+    latency_ms: int = 0
+
+
 class SessionSummaryOut(BaseModel):
     id: str
     title: str

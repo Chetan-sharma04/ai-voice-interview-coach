@@ -12,7 +12,10 @@ import type {
   InterviewNoteItem,
   KnowledgeDocument,
   MacPermissionStatus,
+  MockPrepareResponse,
+  MockQuestionResponse,
   NavTab,
+  PrepBrief,
   ProjectProfile,
   QuestionItem,
   ServerWSEvent,
@@ -45,6 +48,9 @@ interface CopilotState {
   micCapturing: boolean;
   sysCapturing: boolean;
   micTranscribing: boolean;
+  generatingQuestion: boolean;
+  speakingQuestionId: string | null;
+  aiVoiceAudioB64: Record<string, string>;
   composerDraft: string;
   wsSender: ((type: string, payload?: Record<string, unknown>) => boolean) | null;
 
@@ -60,6 +66,8 @@ interface CopilotState {
 
   documents: KnowledgeDocument[];
   profiles: ProjectProfile[];
+  prepBrief: PrepBrief | null;
+  pendingAutoPlayQuestionId: string | null;
   analytics: AnalyticsReport | null;
 
   setActiveTab: (tab: NavTab) => void;
@@ -101,7 +109,29 @@ interface CopilotState {
   removeNote: (noteId: string) => Promise<void>;
   runAnalytics: (sessionId: string) => Promise<AnalyticsReport>;
 
-  askVisionQuestion: (imageB64: string, promptHint?: string) => Promise<void>;
+  prepareMockInterview: (payload?: {
+    count?: number;
+    job_description_text?: string;
+    speak_first?: boolean;
+    voice?: string;
+  }) => Promise<MockPrepareResponse>;
+  nextMockQuestion: (payload?: {
+    focus?: 'auto' | 'technical' | 'coding' | 'system_design' | 'hr';
+    parent_question_id?: string;
+    question_id?: string;
+    regenerate?: boolean;
+    speak?: boolean;
+    voice?: string;
+  }) => Promise<MockQuestionResponse>;
+  clearPendingAutoPlay: () => void;
+  evaluateMockAnswer: (payload: {
+    question_id: string;
+    answer_text: string;
+    source?: 'microphone' | 'manual';
+    record_transcript?: boolean;
+  }) => Promise<void>;
+  speakText: (questionId: string, text: string) => Promise<string | null>;
+  setSpeakingQuestionId: (id: string | null) => void;
   triggerAnswerForQuestion: (questionId: string) => Promise<void>;
   setComposerDraft: (text: string) => void;
   setMicTranscribing: (flag: boolean) => void;
@@ -129,8 +159,8 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
   activeTab: 'dashboard',
   workspaceSubTab: 'all',
   compactMode: false,
-  alwaysOnTop: true,
-  opacity: 0.94,
+  alwaysOnTop: false,
+  opacity: 1.0,
   wsConnected: false,
 
   health: null,
@@ -142,6 +172,9 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
   micCapturing: false,
   sysCapturing: false,
   micTranscribing: false,
+  generatingQuestion: false,
+  speakingQuestionId: null,
+  aiVoiceAudioB64: {},
   composerDraft: '',
   wsSender: null,
 
@@ -160,6 +193,8 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
 
   documents: [],
   profiles: [],
+  prepBrief: null,
+  pendingAutoPlayQuestionId: null,
   analytics: null,
 
   setActiveTab: (activeTab) => set({ activeTab }),
@@ -180,6 +215,8 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
   },
   setMicCapturing: (micCapturing) => set({ micCapturing }),
   setSysCapturing: (sysCapturing) => set({ sysCapturing }),
+  setSpeakingQuestionId: (speakingQuestionId) => set({ speakingQuestionId }),
+  clearPendingAutoPlay: () => set({ pendingAutoPlayQuestionId: null }),
 
   bootstrap: async () => {
     await Promise.allSettled([
@@ -263,12 +300,15 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
       system_audio_device: settings?.system_audio_device_id ?? null,
     });
     const detail = await api.getSession(created.id);
+    const hasReport = typeof detail.analytics_json?.completeness_score === 'number';
     set({
       activeSession: detail,
       selectedQuestionId: null,
       partialTranscripts: {},
       streamingTextByQuestion: {},
-      analytics: detail.analytics_json ?? null,
+      prepBrief: detail.analytics_json?.prep_brief ?? null,
+      pendingAutoPlayQuestionId: null,
+      analytics: hasReport ? (detail.analytics_json as AnalyticsReport) : null,
       activeTab: 'interview',
     });
     await get().refreshSessions();
@@ -277,13 +317,19 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
 
   openSession: async (sessionId) => {
     const detail = await api.getSession(sessionId);
-    const lastQ = detail.questions[detail.questions.length - 1]?.id ?? null;
+    const firstActiveOrLast =
+      detail.questions.find((q) => q.status === 'classified')?.id ??
+      detail.questions[detail.questions.length - 1]?.id ??
+      null;
+    const hasReport = typeof detail.analytics_json?.completeness_score === 'number';
     set({
       activeSession: detail,
-      selectedQuestionId: lastQ,
+      selectedQuestionId: firstActiveOrLast,
       partialTranscripts: {},
       streamingTextByQuestion: {},
-      analytics: detail.analytics_json ?? null,
+      prepBrief: detail.analytics_json?.prep_brief ?? null,
+      pendingAutoPlayQuestionId: null,
+      analytics: hasReport ? (detail.analytics_json as AnalyticsReport) : null,
     });
   },
 
@@ -332,11 +378,77 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
     set({ selectedQuestionId: q.id });
   },
 
-  askVisionQuestion: async (imageB64, promptHint) => {
+  prepareMockInterview: async (payload = {}) => {
     const cur = get().activeSession;
     if (!cur) throw new Error('Start or select a session first.');
-    const q = await api.askVision(cur.id, { image_b64: imageB64, prompt_hint: promptHint });
-    set({ selectedQuestionId: q.id });
+    set({ generatingQuestion: true, bannerError: null });
+    try {
+      const res = await api.prepareMockInterview(cur.id, payload);
+      const activeId = res.active_question?.id ?? res.questions[0]?.id ?? null;
+      const refreshed = await api.getSession(cur.id);
+      set((state) => ({
+        activeSession: refreshed,
+        selectedQuestionId: activeId,
+        prepBrief: res.prep_brief || refreshed.analytics_json?.prep_brief || null,
+        pendingAutoPlayQuestionId: res.audio_b64 && activeId ? activeId : null,
+        aiVoiceAudioB64:
+          res.audio_b64 && activeId
+            ? { ...state.aiVoiceAudioB64, [activeId]: res.audio_b64 }
+            : state.aiVoiceAudioB64,
+        bannerError: res.tts_error ? `Voice notice: ${res.tts_error}` : state.bannerError,
+      }));
+      await get().refreshKnowledge();
+      return res;
+    } finally {
+      set({ generatingQuestion: false });
+    }
+  },
+
+  nextMockQuestion: async (payload = {}) => {
+    const cur = get().activeSession;
+    if (!cur) throw new Error('Start or select a session first.');
+    set({ generatingQuestion: true, bannerError: null });
+    try {
+      const res = await api.nextMockQuestion(cur.id, payload);
+      set((state) => ({
+        selectedQuestionId: res.question.id,
+        activeSession: state.activeSession
+          ? {
+              ...state.activeSession,
+              questions: state.activeSession.questions.some((q) => q.id === res.question.id)
+                ? state.activeSession.questions.map((q) =>
+                    q.id === res.question.id ? res.question : q
+                  )
+                : [...state.activeSession.questions, res.question],
+            }
+          : state.activeSession,
+        aiVoiceAudioB64: res.audio_b64
+          ? { ...state.aiVoiceAudioB64, [res.question.id]: res.audio_b64 }
+          : state.aiVoiceAudioB64,
+        bannerError: res.tts_error ? `Voice notice: ${res.tts_error}` : state.bannerError,
+      }));
+      return res;
+    } finally {
+      set({ generatingQuestion: false });
+    }
+  },
+
+  evaluateMockAnswer: async (payload) => {
+    const cur = get().activeSession;
+    if (!cur) throw new Error('Start or select a session first.');
+    set({ selectedQuestionId: payload.question_id, bannerError: null });
+    await api.evaluateMockAnswer(cur.id, payload);
+  },
+
+  speakText: async (questionId, text) => {
+    const cur = get().activeSession;
+    if (!cur) return null;
+    const voice = get().settings?.openai_tts_voice || 'coral';
+    const res = await api.speakText(cur.id, { text, voice });
+    set((state) => ({
+      aiVoiceAudioB64: { ...state.aiVoiceAudioB64, [questionId]: res.audio_b64 },
+    }));
+    return res.audio_b64;
   },
 
   triggerAnswerForQuestion: async (questionId) => {

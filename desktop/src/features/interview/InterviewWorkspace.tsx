@@ -1,5 +1,6 @@
 import {
-  Camera,
+  BookOpen,
+  Check,
   Mic,
   MicOff,
   Pause,
@@ -13,7 +14,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../../services/api';
 import { useCopilotStore } from '../../stores/useCopilotStore';
 import { AnswerEnginePanel } from '../answers/AnswerEnginePanel';
@@ -25,19 +26,24 @@ export function InterviewWorkspace() {
   const streamingTextByQuestion = useCopilotStore((s) => s.streamingTextByQuestion);
   const wsConnected = useCopilotStore((s) => s.wsConnected);
   const settings = useCopilotStore((s) => s.settings);
-  const audioDevices = useCopilotStore((s) => s.audioDevices);
   const audioStatus = useCopilotStore((s) => s.audioStatus);
   const micCapturing = useCopilotStore((s) => s.micCapturing);
-  const sysCapturing = useCopilotStore((s) => s.sysCapturing);
   const micTranscribing = useCopilotStore((s) => s.micTranscribing);
-  const partialTranscripts = useCopilotStore((s) => s.partialTranscripts);
+  const generatingQuestion = useCopilotStore((s) => s.generatingQuestion);
+  const speakingQuestionId = useCopilotStore((s) => s.speakingQuestionId);
+  const aiVoiceAudioB64 = useCopilotStore((s) => s.aiVoiceAudioB64);
+  const pendingAutoPlayQuestionId = useCopilotStore((s) => s.pendingAutoPlayQuestionId);
+  const prepBrief = useCopilotStore((s) => s.prepBrief);
   const composerDraft = useCopilotStore((s) => s.composerDraft);
+  const documents = useCopilotStore((s) => s.documents);
+  const profiles = useCopilotStore((s) => s.profiles);
 
   const setSelectedQuestionId = useCopilotStore((s) => s.setSelectedQuestionId);
   const setComposerDraft = useCopilotStore((s) => s.setComposerDraft);
   const setMicCapturing = useCopilotStore((s) => s.setMicCapturing);
-  const setSysCapturing = useCopilotStore((s) => s.setSysCapturing);
   const setMicTranscribing = useCopilotStore((s) => s.setMicTranscribing);
+  const setSpeakingQuestionId = useCopilotStore((s) => s.setSpeakingQuestionId);
+  const clearPendingAutoPlay = useCopilotStore((s) => s.clearPendingAutoPlay);
   const setConsentModalOpen = useCopilotStore((s) => s.setConsentModalOpen);
   const setAudioError = useCopilotStore((s) => s.setAudioError);
   const clearError = useCopilotStore((s) => s.clearError);
@@ -45,27 +51,169 @@ export function InterviewWorkspace() {
   const pauseActiveSession = useCopilotStore((s) => s.pauseActiveSession);
   const resumeActiveSession = useCopilotStore((s) => s.resumeActiveSession);
   const stopActiveSession = useCopilotStore((s) => s.stopActiveSession);
+  const prepareMockInterview = useCopilotStore((s) => s.prepareMockInterview);
+  const nextMockQuestion = useCopilotStore((s) => s.nextMockQuestion);
+  const evaluateMockAnswer = useCopilotStore((s) => s.evaluateMockAnswer);
+  const speakText = useCopilotStore((s) => s.speakText);
   const askManualQuestion = useCopilotStore((s) => s.askManualQuestion);
-  const askVisionQuestion = useCopilotStore((s) => s.askVisionQuestion);
-  const triggerAnswerForQuestion = useCopilotStore((s) => s.triggerAnswerForQuestion);
   const addNote = useCopilotStore((s) => s.addNote);
   const removeNote = useCopilotStore((s) => s.removeNote);
   const runAnalytics = useCopilotStore((s) => s.runAnalytics);
   const refreshSettingsAndUsage = useCopilotStore((s) => s.refreshSettingsAndUsage);
   const setActiveTab = useCopilotStore((s) => s.setActiveTab);
 
+  const [focusMode, setFocusMode] = useState<'auto' | 'technical' | 'coding' | 'system_design' | 'hr'>(
+    'auto'
+  );
   const [showNotes, setShowNotes] = useState(false);
   const [noteInput, setNoteInput] = useState('');
-  const [capturingScreen, setCapturingScreen] = useState(false);
   const [sending, setSending] = useState(false);
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const bufferSourceRef = useRef<AudioBufferSourceNode | null>(null);
+
+  const revokeAudioUrl = () => {
+    if (audioUrlRef.current && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
+  };
+
+  const stopVoicePlayback = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+      audioRef.current = null;
+    }
+    if (bufferSourceRef.current) {
+      try {
+        bufferSourceRef.current.stop();
+      } catch {
+        // ignore if already stopped
+      }
+      bufferSourceRef.current = null;
+    }
+    revokeAudioUrl();
+    setSpeakingQuestionId(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
+      if (bufferSourceRef.current) {
+        try {
+          bufferSourceRef.current.stop();
+        } catch {
+          // ignore
+        }
+        bufferSourceRef.current = null;
+      }
+      revokeAudioUrl();
+    };
+  }, []);
+
+  const playAudioBase64 = (questionId: string, b64: string) => {
+    stopVoicePlayback();
+    if (!b64 || typeof window === 'undefined') return;
+
+    const raw = window.atob(b64);
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) {
+      bytes[i] = raw.charCodeAt(i);
+    }
+
+    const playWithWebAudio = async () => {
+      const Ctx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Ctx) return false;
+      const ctx = audioCtxRef.current || new Ctx();
+      audioCtxRef.current = ctx;
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+      const decoded = await ctx.decodeAudioData(bytes.buffer.slice(0));
+      const src = ctx.createBufferSource();
+      src.buffer = decoded;
+      src.connect(ctx.destination);
+      bufferSourceRef.current = src;
+      src.onended = () => {
+        if (bufferSourceRef.current === src) {
+          bufferSourceRef.current = null;
+        }
+        setSpeakingQuestionId(null);
+      };
+      src.start(0);
+      return true;
+    };
+
+    if (typeof Audio !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      const blob = new Blob([bytes], { type: 'audio/mpeg' });
+      const blobUrl = URL.createObjectURL(blob);
+      audioUrlRef.current = blobUrl;
+      const player = new Audio(blobUrl);
+      audioRef.current = player;
+      setSpeakingQuestionId(questionId);
+      player.onended = () => {
+        revokeAudioUrl();
+        setSpeakingQuestionId(null);
+      };
+      player.onerror = () => {
+        revokeAudioUrl();
+        void playWithWebAudio().then((ok) => {
+          if (!ok) {
+            setSpeakingQuestionId(null);
+            setAudioError({
+              source: 'pipeline',
+              code: 'TTS_PLAYBACK_FAILED',
+              message: 'Could not play OpenAI TTS audio in Desktop renderer.',
+              recoverable: true,
+            });
+          }
+        });
+      };
+      void player.play().catch((err) => {
+        void playWithWebAudio()
+          .then((ok) => {
+            if (!ok) {
+              setSpeakingQuestionId(null);
+              setAudioError({
+                source: 'pipeline',
+                code: 'TTS_PLAYBACK_BLOCKED',
+                message: `AI voice playback blocked: ${err instanceof Error ? err.message : String(err)}`,
+                recoverable: true,
+              });
+            }
+          })
+          .catch(() => {
+            setSpeakingQuestionId(null);
+            setAudioError({
+              source: 'pipeline',
+              code: 'TTS_PLAYBACK_BLOCKED',
+              message: `AI voice playback failed: ${err instanceof Error ? err.message : String(err)}`,
+              recoverable: true,
+            });
+          });
+      });
+      return;
+    }
+
+    setSpeakingQuestionId(questionId);
+    void playWithWebAudio().catch(() => setSpeakingQuestionId(null));
+  };
 
   if (!activeSession) {
     return (
       <div className="scroll-area">
         <div className="card stack-md">
-          <h3 className="card-title">No Active Interview Session</h3>
+          <h3 className="card-title">No Active Mock Practice Session</h3>
           <p className="muted" style={{ margin: 0 }}>
-            Start a new interview session from the Dashboard or reopen a saved session from History.
+            Start a Mock Interview session from the Dashboard or reopen a saved session from History.
           </p>
           <div className="row">
             <button
@@ -87,6 +235,7 @@ export function InterviewWorkspace() {
   const questions = activeSession.questions;
   const activeQuestion =
     questions.find((q) => q.id === selectedQuestionId) ||
+    questions.find((q) => q.status === 'classified') ||
     questions[questions.length - 1] ||
     null;
 
@@ -96,40 +245,98 @@ export function InterviewWorkspace() {
         .find((a) => a.question_id === activeQuestion.id) || null
     : null;
 
-  const autoAnswerEnabled = settings?.auto_generate_answers ?? true;
-  const sysDevices = audioDevices.filter((d) => d.kind === 'system_audio');
-  const sysStatus = audioStatus.system_audio;
+  const autoSpeakEnabled = settings?.auto_speak_questions ?? true;
+  const voiceName = settings?.openai_tts_voice || 'coral';
   const micStatus = audioStatus.microphone;
 
-  const toggleSource = async (
-    source: 'microphone' | 'system_audio',
-    autoGenerateMicAnswer = false
-  ) => {
-    const isMic = source === 'microphone';
-    const currentlyOn = isMic ? micCapturing : sysCapturing;
-    clearError();
+  useEffect(() => {
+    if (!pendingAutoPlayQuestionId) return;
+    const b64 = aiVoiceAudioB64[pendingAutoPlayQuestionId];
+    if (b64 && autoSpeakEnabled) {
+      playAudioBase64(pendingAutoPlayQuestionId, b64);
+    }
+    clearPendingAutoPlay();
+  }, [pendingAutoPlayQuestionId, aiVoiceAudioB64, autoSpeakEnabled]);
 
-    if (currentlyOn) {
-      await window.copilotAPI?.audio.stopCapture(source);
-      if (isMic) {
-        setMicCapturing(false);
-        setMicTranscribing(!autoGenerateMicAnswer);
-      } else {
-        setSysCapturing(false);
-      }
-      // Small yield so final stdout audio frames flush over IPC -> WS before control stop
+  const handlePreparePlanFromDocs = async () => {
+    if (activeSession.status !== 'active') {
+      await resumeActiveSession();
+    }
+    clearError();
+    stopVoicePlayback();
+    await prepareMockInterview({
+      count: 6,
+      speak_first: autoSpeakEnabled,
+      voice: voiceName,
+    });
+  };
+
+  const handleNextQuestion = async (
+    parentQuestionId?: string,
+    targetQuestionId?: string,
+    regenerate = false
+  ) => {
+    if (activeSession.status !== 'active') {
+      await resumeActiveSession();
+    }
+    clearError();
+    stopVoicePlayback();
+    const res = await nextMockQuestion({
+      focus: focusMode,
+      parent_question_id: parentQuestionId,
+      question_id: targetQuestionId,
+      regenerate,
+      speak: autoSpeakEnabled,
+      voice: voiceName,
+    });
+    if (res.audio_b64 && autoSpeakEnabled) {
+      playAudioBase64(res.question.id, res.audio_b64);
+    }
+  };
+
+  const handleReplayQuestionVoice = async (questionId: string, text: string) => {
+    if (speakingQuestionId === questionId) {
+      stopVoicePlayback();
+      return;
+    }
+    const cached = aiVoiceAudioB64[questionId];
+    if (cached) {
+      playAudioBase64(questionId, cached);
+      return;
+    }
+    const b64 = await speakText(questionId, text);
+    if (b64) {
+      playAudioBase64(questionId, b64);
+    }
+  };
+
+  const handleSpeakArbitrary = async (questionId: string, text: string) => {
+    const b64 = await speakText(questionId, text);
+    if (b64) {
+      playAudioBase64(questionId, b64);
+    }
+  };
+
+  const toggleMic = async (gradeImmediately: boolean) => {
+    clearError();
+    if (micCapturing) {
+      await window.copilotAPI?.audio.stopCapture('microphone');
+      setMicCapturing(false);
+      setMicTranscribing(!gradeImmediately);
       await new Promise((r) => setTimeout(r, 80));
       sendWsCommand('audio.control', {
         action: 'stop',
-        source,
-        auto_generate_answer: isMic ? autoGenerateMicAnswer : false,
+        source: 'microphone',
+        auto_generate_answer: gradeImmediately,
+        evaluate_question_id: gradeImmediately && activeQuestion ? activeQuestion.id : undefined,
       });
-      if (isMic && !autoGenerateMicAnswer) {
+      if (!gradeImmediately) {
         setTimeout(() => setMicTranscribing(false), 6000);
       }
       return;
     }
 
+    stopVoicePlayback();
     if (activeSession.status !== 'active') {
       await resumeActiveSession();
     }
@@ -141,108 +348,61 @@ export function InterviewWorkspace() {
     }
     if (!window.copilotAPI?.audio) {
       setAudioError({
-        source,
+        source: 'microphone',
         code: 'ELECTRON_IPC_UNAVAILABLE',
-        message: 'Native macOS audio capture requires running inside the Electron desktop app.',
+        message: 'Native microphone capture requires running inside the Electron desktop app.',
         recoverable: true,
       });
       return;
     }
 
-    const deviceId = isMic ? settings?.mic_device_id : settings?.system_audio_device_id;
-    const res = await window.copilotAPI.audio.startCapture(source, deviceId);
+    const res = await window.copilotAPI.audio.startCapture('microphone', settings?.mic_device_id);
     if (res.started) {
-      if (isMic) {
-        setMicTranscribing(false);
-        setMicCapturing(true);
-      } else {
-        setSysCapturing(true);
-      }
+      setMicTranscribing(false);
+      setMicCapturing(true);
     }
   };
 
-  const changeSystemAudioBackend = async (deviceId: string) => {
-    await api.updateSettings({ system_audio_device_id: deviceId || null });
-    await refreshSettingsAndUsage();
-    if (sysCapturing && window.copilotAPI?.audio) {
-      await window.copilotAPI.audio.stopCapture('system_audio');
-      const res = await window.copilotAPI.audio.startCapture('system_audio', deviceId || null);
-      setSysCapturing(Boolean(res.started));
-    }
-  };
-
-  const toggleAutoAnswer = async () => {
-    await api.updateSettings({ auto_generate_answers: !autoAnswerEnabled });
+  const toggleAutoSpeak = async () => {
+    await api.updateSettings({ auto_speak_questions: !autoSpeakEnabled });
     await refreshSettingsAndUsage();
   };
 
-  const handleSend = async () => {
+  const handleSubmitDraft = async () => {
     if (micCapturing) {
-      await toggleSource('microphone', true);
-      if (composerDraft.trim()) {
-        const text = composerDraft.trim();
-        setComposerDraft('');
-        await askManualQuestion({ question_text: text });
-      }
+      await toggleMic(true);
       return;
     }
-
     const text = composerDraft.trim();
     if (!text) return;
     setSending(true);
     try {
       setComposerDraft('');
-      await askManualQuestion({ question_text: text });
+      if (activeQuestion) {
+        await evaluateMockAnswer({
+          question_id: activeQuestion.id,
+          answer_text: text,
+          source: 'manual',
+          record_transcript: true,
+        });
+      } else {
+        await askManualQuestion({ question_text: text });
+      }
     } finally {
       setSending(false);
-    }
-  };
-
-  const handleCaptureScreen = async () => {
-    if (activeSession.status !== 'active') {
-      await resumeActiveSession();
-    }
-    if (!window.copilotAPI?.screen?.capture) {
-      setAudioError({
-        source: 'pipeline',
-        code: 'SCREEN_CAPTURE_UNAVAILABLE',
-        message: 'Screen capture is only available in the macOS Electron app.',
-        recoverable: true,
-      });
-      return;
-    }
-    setCapturingScreen(true);
-    try {
-      const cap = await window.copilotAPI.screen.capture();
-      if (!cap.ok || !cap.imageBase64) {
-        setAudioError({
-          source: 'pipeline',
-          code: 'PERMISSION_DENIED',
-          message:
-            cap.error ||
-            'Could not capture screen. Enable Screen & System Audio Recording in System Settings.',
-          recoverable: true,
-        });
-        return;
-      }
-      const hint = composerDraft.trim();
-      if (hint) setComposerDraft('');
-      await askVisionQuestion(cap.imageBase64, hint);
-    } finally {
-      setCapturingScreen(false);
     }
   };
 
   const handleAddNote = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!noteInput.trim()) return;
-    await addNote(noteInput.trim(), 'interview', activeQuestion?.id);
+    await addNote(noteInput.trim(), 'mock-practice', activeQuestion?.id);
     setNoteInput('');
   };
 
   return (
     <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      {/* Clean Single Top Action Bar */}
+      {/* Clean Top Mock Interview Bar */}
       <div
         className="row-between"
         style={{
@@ -272,39 +432,50 @@ export function InterviewWorkspace() {
         </div>
 
         <div className="row" style={{ flexWrap: 'wrap' }}>
-          {sysDevices.length > 0 && (
-            <select
-              className="select"
-              style={{ width: 205, padding: '4px 8px', fontSize: 11.5 }}
-              value={settings?.system_audio_device_id || 'macos-process-tap'}
-              onChange={(e) => void changeSystemAudioBackend(e.target.value)}
-              title="System Audio Source"
-            >
-              {sysDevices.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name}
-                </option>
-              ))}
-            </select>
-          )}
+          <select
+            className="select"
+            style={{ width: 135, padding: '4px 8px', fontSize: 11.5 }}
+            value={focusMode}
+            onChange={(e) => setFocusMode(e.target.value as typeof focusMode)}
+            title="Mock Question Focus"
+          >
+            <option value="auto">Auto (JD + CV Mix)</option>
+            <option value="technical">Technical / RAG</option>
+            <option value="system_design">System Design</option>
+            <option value="coding">Coding / SQL</option>
+            <option value="hr">Behavioral (STAR)</option>
+          </select>
 
           <button
             type="button"
-            className={`btn btn-sm ${sysCapturing ? 'btn-primary' : ''}`}
-            onClick={() => void toggleSource('system_audio')}
-            title="Listen continuously to Interviewer (Zoom / Meet / YouTube)"
+            className="btn btn-sm"
+            disabled={generatingQuestion}
+            onClick={() => void handlePreparePlanFromDocs()}
+            title="Analyze Resume, JD & Uploaded Docs and prepare 6 specific questions"
           >
-            {sysCapturing ? <Volume2 size={13} /> : <VolumeX size={13} />}
-            {sysCapturing ? `Listening (${sysStatus.rms_db.toFixed(0)} dB)` : 'Listen Interviewer'}
+            <BookOpen size={12} />
+            Prepare Plan (6 Qs)
           </button>
 
           <button
             type="button"
-            className={`btn btn-sm ${autoAnswerEnabled ? 'pill-emerald' : ''}`}
-            onClick={() => void toggleAutoAnswer()}
-            title="Toggle automatic answer generation on detected interviewer questions"
+            className="btn btn-sm btn-primary"
+            disabled={generatingQuestion}
+            onClick={() => void handleNextQuestion()}
+            title="Advance to next prepared Resume/JD question (or generate a new one) and speak aloud"
           >
-            Auto-Answer: {autoAnswerEnabled ? 'ON' : 'OFF'}
+            <Sparkles size={13} />
+            {generatingQuestion ? 'Preparing...' : 'Next Mock Question'}
+          </button>
+
+          <button
+            type="button"
+            className={`btn btn-sm ${autoSpeakEnabled ? 'pill-emerald' : ''}`}
+            onClick={() => void toggleAutoSpeak()}
+            title={`AI Interviewer voice (${voiceName})`}
+          >
+            {autoSpeakEnabled ? <Volume2 size={13} /> : <VolumeX size={13} />}
+            Voice ({voiceName}): {autoSpeakEnabled ? 'ON' : 'OFF'}
           </button>
 
           <button
@@ -339,181 +510,268 @@ export function InterviewWorkspace() {
             className="btn btn-sm"
             onClick={() => void runAnalytics(activeSession.id).then(() => setActiveTab('analytics'))}
           >
-            Summary
+            Report
           </button>
         </div>
       </div>
 
-      {/* Main 2-Pane ChatGPT-style Split Workspace */}
+      {/* Main 2-Pane AI Voice Mock Interview Room */}
       <div className={`interview-split ${compactMode ? 'compact' : ''}`}>
-        {/* Left Column: Conversation & Bottom ChatGPT-style Input Dock */}
+        {/* Left Column: AI Interviewer Prompt + Spoken Candidate Transcript + Mic Composer */}
         <div className="pane">
           <div className="pane-head">
             <strong style={{ fontSize: 12 }}>
-              Live Transcript &amp; Questions ({questions.length})
+              AI Interviewer &amp; Your Spoken Turns ({questions.length})
             </strong>
-            {sysCapturing && sysStatus.rms_db <= -95 && (
-              <span className="pill pill-amber">0 dB signal</span>
-            )}
+            <span className="pill">
+              <BookOpen size={11} /> {documents.length} Docs · {profiles.length} Profiles
+            </span>
           </div>
 
           <div className="pane-body stack-sm">
-            {activeSession.transcripts.length === 0 &&
-              questions.length === 0 &&
-              !partialTranscripts.system_audio &&
-              !partialTranscripts.microphone && (
-                <div className="muted" style={{ padding: 6 }}>
-                  Click <strong>Listen Interviewer</strong> to capture live call audio, click{' '}
-                  <strong>Mic</strong> below to dictate like ChatGPT, or click{' '}
-                  <strong>Capture Screen</strong> to solve an on-screen coding question.
+            {prepBrief && (
+              <div
+                className="card stack-sm"
+                style={{
+                  padding: '8px 10px',
+                  borderColor: 'rgba(129, 140, 248, 0.35)',
+                  background: 'rgba(99, 102, 241, 0.08)',
+                }}
+              >
+                <div className="row-between" style={{ flexWrap: 'wrap' }}>
+                  <strong style={{ fontSize: 11.5, color: 'var(--accent-indigo)' }}>
+                    AI Dossier Plan (Extracted from Resume, JD &amp; Portfolio)
+                  </strong>
                 </div>
-              )}
+                {prepBrief.prep_summary && (
+                  <div className="muted" style={{ fontSize: 11.5 }}>
+                    {prepBrief.prep_summary}
+                  </div>
+                )}
+                {(prepBrief.jd_focus_areas?.length > 0 || prepBrief.candidate_skills?.length > 0) && (
+                  <div className="row" style={{ flexWrap: 'wrap', gap: 4 }}>
+                    {prepBrief.jd_focus_areas?.slice(0, 4).map((tag) => (
+                      <span key={tag} className="pill pill-indigo" style={{ fontSize: 10 }}>
+                        JD: {tag}
+                      </span>
+                    ))}
+                    {prepBrief.candidate_skills?.slice(0, 4).map((tag) => (
+                      <span key={tag} className="pill" style={{ fontSize: 10 }}>
+                        CV: {tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {questions.length > 0 && (
+              <div className="row" style={{ flexWrap: 'wrap', gap: 5 }}>
+                {questions.map((q, idx) => {
+                  const isActive = q.id === activeQuestion?.id;
+                  const statusTone =
+                    isActive
+                      ? 'btn-primary'
+                      : q.status === 'answered'
+                        ? 'pill-emerald'
+                        : '';
+                  return (
+                    <button
+                      key={q.id}
+                      type="button"
+                      className={`btn btn-sm ${statusTone}`}
+                      style={{ padding: '3px 8px', fontSize: 11 }}
+                      onClick={() => void handleNextQuestion(undefined, q.id)}
+                      title={q.question_text}
+                    >
+                      Q{idx + 1} · {q.category === 'system_design' ? 'SD' : q.category.toUpperCase()}
+                      {q.status === 'prepared' ? ' (Queued)' : q.status === 'answered' ? ' ✓' : ''}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {activeQuestion ? (
+              <div
+                className="card stack-sm"
+                style={{
+                  borderColor: 'var(--accent-cyan)',
+                  background: 'rgba(56, 189, 248, 0.08)',
+                }}
+              >
+                <div className="row-between" style={{ flexWrap: 'wrap' }}>
+                  <div className="row">
+                    <span className="pill pill-cyan">AI Interviewer ({voiceName})</span>
+                    <span className="pill pill-indigo">
+                      {activeQuestion.category.replace('_', ' ').toUpperCase()}
+                    </span>
+                    {activeQuestion.is_follow_up && <span className="pill pill-amber">Follow-up</span>}
+                  </div>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${speakingQuestionId === activeQuestion.id ? 'btn-danger' : ''}`}
+                    onClick={() =>
+                      void handleReplayQuestionVoice(activeQuestion.id, activeQuestion.question_text)
+                    }
+                  >
+                    {speakingQuestionId === activeQuestion.id ? (
+                      <>
+                        <Square size={11} /> Stop Voice
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 size={12} /> Speak Question
+                      </>
+                    )}
+                  </button>
+                </div>
+                <div style={{ fontSize: 13.5, fontWeight: 600, lineHeight: 1.5 }}>
+                  {activeQuestion.question_text}
+                </div>
+                {activeQuestion.context_summary && (
+                  <div className="muted" style={{ fontSize: 11.5 }}>
+                    {activeQuestion.context_summary}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="card stack-sm" style={{ padding: 14 }}>
+                <strong>No Interview Plan Generated Yet</strong>
+                <div className="muted">
+                  Click <strong>Prepare Plan (6 Qs)</strong> to have the AI read your uploaded Resume,
+                  Job Description, and {documents.length} Document(s) / {profiles.length} Profiles and
+                  prepare personalized technical, system design, coding, and HR questions—then ask Question 1 aloud.
+                </div>
+                <div className="row" style={{ flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={generatingQuestion}
+                    onClick={() => void handlePreparePlanFromDocs()}
+                  >
+                    <Sparkles size={13} />
+                    {generatingQuestion ? 'Analyzing Resume & JD...' : 'Prepare & Start AI Interview'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setActiveTab('knowledge')}
+                  >
+                    Upload Resume / JD
+                  </button>
+                </div>
+              </div>
+            )}
 
             {activeSession.transcripts.map((t) => {
               const linkedQ = questions.find((q) => q.transcript_id === t.id);
-              const isSelected = linkedQ && linkedQ.id === activeQuestion?.id;
+              const isCandidate = t.speaker_label === 'candidate';
               return (
                 <div
                   key={t.id}
                   style={{
                     padding: '8px 10px',
                     borderRadius: 9,
-                    background:
-                      t.speaker_label === 'interviewer'
-                        ? 'rgba(56, 189, 248, 0.08)'
-                        : 'rgba(52, 211, 153, 0.08)',
-                    border: `1px solid ${
-                      isSelected ? 'var(--accent-cyan)' : 'var(--border-subtle)'
-                    }`,
+                    background: isCandidate
+                      ? 'rgba(52, 211, 153, 0.08)'
+                      : 'rgba(56, 189, 248, 0.06)',
+                    border: '1px solid var(--border-subtle)',
                   }}
                 >
                   <div className="row-between" style={{ marginBottom: 3 }}>
-                    <span
-                      className={`pill ${
-                        t.speaker_label === 'interviewer' ? 'pill-cyan' : 'pill-emerald'
-                      }`}
-                    >
-                      {t.speaker_label}
+                    <span className={`pill ${isCandidate ? 'pill-emerald' : 'pill-cyan'}`}>
+                      {isCandidate ? 'Your Answer' : t.speaker_label}
                     </span>
-                    <div className="row">
-                      {linkedQ ? (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          style={{ padding: '2px 7px', fontSize: 10.5 }}
-                          onClick={() => void triggerAnswerForQuestion(linkedQ.id)}
-                        >
-                          <Sparkles size={10} /> Answer
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          style={{ padding: '2px 7px', fontSize: 10.5 }}
-                          onClick={() => void askManualQuestion({ question_text: t.text })}
-                        >
-                          <Sparkles size={10} /> Ask
-                        </button>
-                      )}
-                    </div>
+                    {!isCandidate && linkedQ && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ padding: '2px 7px', fontSize: 10.5 }}
+                        onClick={() => setSelectedQuestionId(linkedQ.id)}
+                      >
+                        View Score
+                      </button>
+                    )}
                   </div>
                   <div style={{ fontSize: 12.5 }}>{t.text}</div>
                 </div>
               );
             })}
-
-            {partialTranscripts.system_audio && (
-              <div
-                style={{
-                  padding: '8px 10px',
-                  borderRadius: 9,
-                  border: '1px dashed var(--accent-cyan)',
-                }}
-              >
-                <span className="pill pill-cyan">interviewer (speaking...)</span>
-                <div style={{ marginTop: 4 }}>{partialTranscripts.system_audio}</div>
-              </div>
-            )}
-
-            {partialTranscripts.microphone && (
-              <div
-                style={{
-                  padding: '8px 10px',
-                  borderRadius: 9,
-                  border: '1px dashed var(--accent-emerald)',
-                }}
-              >
-                <span className="pill pill-emerald">mic (listening...)</span>
-                <div style={{ marginTop: 4 }}>{partialTranscripts.microphone}</div>
-              </div>
-            )}
           </div>
 
-          {/* ChatGPT-style Bottom Composer Dock: Mic + Screen Capture + Send */}
+          {/* Voice + Text Answer Composer Dock */}
           <div className="composer-dock">
             <textarea
               className="textarea"
-              style={{ minHeight: 54, maxHeight: 120 }}
+              style={{ minHeight: 58, maxHeight: 130 }}
               placeholder={
                 micCapturing
-                  ? `Listening (${micStatus.rms_db.toFixed(0)} dBFS)... Speak, then click Stop & Send.`
+                  ? `Listening (${micStatus.rms_db.toFixed(0)} dBFS)... Speak your answer, then click Stop & Grade.`
                   : micTranscribing
-                    ? 'Transcribing speech...'
-                    : 'Speak with Mic, paste a question, or click Capture Screen...'
+                    ? 'Transcribing your spoken answer...'
+                    : activeQuestion
+                      ? 'Click Speak Answer (Mic), or type/edit your answer to grade accuracy...'
+                      : 'Click "Start & Ask First Question" above, or type a custom question to practice...'
               }
               value={composerDraft}
               onChange={(e) => setComposerDraft(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
-                  void handleSend();
+                  void handleSubmitDraft();
                 }
               }}
             />
 
-            <div className="row-between">
+            <div className="row-between" style={{ flexWrap: 'wrap', gap: 6 }}>
               <div className="row">
                 <button
                   type="button"
                   className={`btn btn-sm ${micCapturing ? 'btn-danger' : ''}`}
-                  onClick={() => void toggleSource('microphone', false)}
-                  title="ChatGPT-style Mic: click to speak, click again to transcribe into box"
+                  onClick={() => void toggleMic(false)}
+                  title={
+                    micCapturing
+                      ? 'Stop mic and place transcript in box to edit before grading'
+                      : 'Record your spoken answer via microphone (RAM only)'
+                  }
                 >
                   {micCapturing ? <MicOff size={13} /> : <Mic size={13} />}
-                  {micCapturing ? `Stop Mic (${micStatus.rms_db.toFixed(0)} dB)` : 'Mic'}
+                  {micCapturing ? `Stop & Edit (${micStatus.rms_db.toFixed(0)} dB)` : 'Speak Answer'}
                 </button>
 
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={capturingScreen}
-                  onClick={() => void handleCaptureScreen()}
-                  title="Capture screen coding/technical question and solve automatically"
-                >
-                  <Camera size={13} />
-                  {capturingScreen ? 'Capturing...' : 'Capture Screen'}
-                </button>
+                {micCapturing && activeQuestion && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => void toggleMic(true)}
+                  >
+                    <Check size={13} /> Stop &amp; Grade Answer
+                  </button>
+                )}
               </div>
 
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={sending || (!composerDraft.trim() && !micCapturing)}
-                onClick={() => void handleSend()}
-              >
-                <Send size={13} />
-                {micCapturing ? 'Stop & Send' : 'Send'}
-              </button>
+              {!micCapturing && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={sending || !composerDraft.trim()}
+                  onClick={() => void handleSubmitDraft()}
+                >
+                  <Send size={13} />
+                  {activeQuestion ? 'Grade Answer' : 'Practice Custom Question'}
+                </button>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Right Column: Clean ChatGPT-style Answer Block (+ optional Notes Drawer) */}
+        {/* Right Column: Instant Accuracy Rating, Rubric & Ideal Principal-Architect Answer */}
         <div className="pane">
           <div className="pane-head" style={{ flexWrap: 'wrap' }}>
             <div className="row" style={{ overflowX: 'auto', maxWidth: '100%' }}>
               {questions.length === 0 ? (
-                <strong style={{ fontSize: 12 }}>AI Copilot Answer</strong>
+                <strong style={{ fontSize: 12 }}>Accuracy Rating &amp; Coach Feedback</strong>
               ) : (
                 questions.slice(-5).map((q, idx) => (
                   <button
@@ -524,8 +782,8 @@ export function InterviewWorkspace() {
                     title={q.question_text}
                   >
                     Q{questions.length - Math.min(5, questions.length) + idx + 1}:{' '}
-                    {q.question_text.slice(0, 26)}
-                    {q.question_text.length > 26 ? '...' : ''}
+                    {q.question_text.slice(0, 24)}
+                    {q.question_text.length > 24 ? '...' : ''}
                   </button>
                 ))
               )}
@@ -536,7 +794,7 @@ export function InterviewWorkspace() {
             {showNotes && (
               <div className="card stack-sm" style={{ borderColor: 'var(--border-active)' }}>
                 <div className="row-between">
-                  <strong style={{ fontSize: 12 }}>Quick Session Notes</strong>
+                  <strong style={{ fontSize: 12 }}>Practice Session Notes</strong>
                   <button type="button" className="btn btn-sm" onClick={() => setShowNotes(false)}>
                     Close
                   </button>
@@ -544,7 +802,7 @@ export function InterviewWorkspace() {
                 <form onSubmit={(e) => void handleAddNote(e)} className="row">
                   <input
                     className="input"
-                    placeholder="Add a reminder or interview note..."
+                    placeholder="Add a reminder or gap note..."
                     value={noteInput}
                     onChange={(e) => setNoteInput(e.target.value)}
                   />
@@ -572,6 +830,9 @@ export function InterviewWorkspace() {
               question={activeQuestion}
               answer={activeAnswer}
               streamingText={activeQuestion ? streamingTextByQuestion[activeQuestion.id] : undefined}
+              onFollowUpProbe={(qid) => void handleNextQuestion(qid)}
+              onNextQuestion={() => void handleNextQuestion()}
+              onSpeakText={(qid, text) => void handleSpeakArbitrary(qid, text)}
             />
           </div>
         </div>

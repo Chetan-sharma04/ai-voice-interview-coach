@@ -254,3 +254,197 @@ def test_vision_screen_capture_question_streams_answer(client: TestClient, monke
                 break
         assert "answer.completed" in seen
 
+
+def test_mock_interview_question_tts_and_answer_evaluation(client: TestClient, monkeypatch) -> None:
+    put_set = client.put(
+        "/api/settings",
+        json={"openai_api_key": "sk-test-1234567890abcd", "openai_tts_voice": "nova"},
+    )
+    assert put_set.status_code == 200
+    assert put_set.json()["openai_tts_voice"] == "nova"
+
+    async def _fake_mock_q(**_kwargs):
+        return (
+            '{"question_text": "Why does Sherlook AI separate Azure PostgreSQL from Azure AI Search?", '
+            '"category": "technical", "subcategory": "architecture_tradeoffs", '
+            '"expected_concepts": ["ACID case state", "hybrid search scaling"], '
+            '"interviewer_note": "Probes data boundary decisions."}',
+            {"model": "gpt-4o-mini", "input_tokens": 110, "output_tokens": 45, "total_tokens": 155, "latency_ms": 60},
+        )
+
+    async def _fake_tts(**kwargs):
+        return (
+            b"ID3fakemp3bytes",
+            {
+                "model": "gpt-4o-mini-tts",
+                "voice": kwargs.get("voice") or "nova",
+                "char_count": len(kwargs.get("text", "")),
+                "estimated_cost_usd": 0.0012,
+                "latency_ms": 40,
+            },
+        )
+
+    eval_md = (
+        "## Score: 86/100\n"
+        "- **Technical Accuracy:** 22/25\n"
+        "- **Resume & JD Grounding:** 22/25\n"
+        "- **Architecture & Trade-offs:** 21/25\n"
+        "- **Communication Clarity:** 21/25\n"
+        "- **Verdict:** Strong separation of transactional state and vector retrieval.\n\n"
+        "## What You Nailed\n"
+        "- Accurately cited Azure PostgreSQL for ACID case state.\n\n"
+        "## Missed Concepts & Improvements\n"
+        "- Note explicitly that Service Bus and Redis are proposed extensions.\n\n"
+        "## Recommended Principal-Architect Answer\n"
+        "In Sherlook AI on Azure App Service, we keep procurement audit records in Azure PostgreSQL while Azure AI Search handles hybrid RFP indexing.\n\n"
+        "## Suggested Follow-up Question\n"
+        "How do you handle indexing eventual consistency between Event Grid and PostgreSQL?"
+    )
+
+    async def _fake_eval_stream(**_kwargs):
+        yield StreamChunk(delta="## Score: 86/100\n", done=False)
+        yield StreamChunk(
+            delta="",
+            done=True,
+            full_text=eval_md,
+            input_tokens=200,
+            output_tokens=90,
+            total_tokens=290,
+            latency_ms=110,
+        )
+
+    monkeypatch.setattr(services.orchestrator.openai_client, "create_response", _fake_mock_q)
+    monkeypatch.setattr(services.orchestrator.openai_client, "synthesize_speech", _fake_tts)
+    monkeypatch.setattr(services.orchestrator.openai_client, "stream_response", _fake_eval_stream)
+
+    sid = client.post(
+        "/api/sessions",
+        json={"title": "Voice Mock Interview Test", "role_title": "Principal AI Architect", "audio_consent_granted": True},
+    ).json()["id"]
+
+    with client.websocket_connect(f"/ws/sessions/{sid}") as ws:
+        ws.receive_json()
+        ws.receive_json()
+
+        q_res = client.post(
+            f"/api/sessions/{sid}/mock/next-question",
+            json={"focus": "technical", "speak": True, "voice": "nova"},
+        )
+        assert q_res.status_code == 200
+        q_body = q_res.json()
+        qid = q_body["question"]["id"]
+        assert "Sherlook AI" in q_body["question"]["question_text"]
+        assert q_body["voice"] == "nova"
+        assert base64.b64decode(q_body["audio_b64"]) == b"ID3fakemp3bytes"
+
+        # Consume question.detected + question.classified WS events
+        ev_det = ws.receive_json()
+        ev_cls = ws.receive_json()
+        assert ev_det["type"] == "question.detected"
+        assert ev_cls["type"] == "question.classified"
+
+        # Evaluate candidate spoken/typed answer
+        eval_res = client.post(
+            f"/api/sessions/{sid}/mock/evaluate",
+            json={
+                "question_id": qid,
+                "answer_text": "We keep procurement case state in Azure PostgreSQL for ACID integrity and run Azure AI Search for hybrid RAG.",
+                "source": "manual",
+            },
+        )
+        assert eval_res.status_code == 200
+
+        seen = []
+        completed_payload = None
+        for _ in range(10):
+            ev = ws.receive_json()
+            seen.append(ev["type"])
+            if ev["type"] == "answer.completed":
+                completed_payload = ev["payload"]
+                break
+
+        assert "transcript.final" in seen
+        assert "answer.started" in seen
+        assert "answer.completed" in seen
+        assert completed_payload is not None
+        assert completed_payload["engine"] == "mock_eval"
+        assert completed_payload["structured_json"]["overall_score"] == 86.0
+        assert completed_payload["structured_json"]["rubric"]["technical_accuracy"] == 22
+        assert "Event Grid" in completed_payload["structured_json"]["follow_up_question"]
+
+    # Speak endpoint works in RAM & keeps zero raw audio files on disk
+    spk = client.post(f"/api/sessions/{sid}/speak", json={"text": "Nice summary.", "voice": "coral"})
+    assert spk.status_code == 200
+    assert spk.json()["voice"] == "coral"
+    assert client.get("/api/settings/database/stats").json()["raw_audio_files_on_disk"] == 0
+
+
+def test_prepare_interview_plan_reads_resume_jd_and_queues_questions(client: TestClient, monkeypatch) -> None:
+    client.put("/api/settings", json={"openai_api_key": "sk-test-1234567890abcd"})
+    seen_prompts: list[str] = []
+
+    async def _fake_plan_resp(**kwargs):
+        seen_prompts.append(str(kwargs.get("input_text", "")))
+        return (
+            '{"candidate_skills": ["LangGraph", "Azure AI Search", "FastAPI"], '
+            '"jd_focus_areas": ["Kafka event pipelines", "Hybrid RAG"], '
+            '"prep_summary": "Candidate aligns strongly on RAG and FastAPI; probing Kafka event ingestion depth.", '
+            '"questions": ['
+            '{"question_text": "In Sherlook AI on Azure App Service, why keep procurement state in PostgreSQL alongside Azure AI Search?", '
+            '"category": "technical", "subcategory": "rag_boundaries", '
+            '"source_basis": "Resume: Sherlook AI + JD: Hybrid RAG", "expected_concepts": ["ACID transactions", "vector index"]},'
+            '{"question_text": "Walk through how BeetleBot uses Kafka and Argo Workflows for asynchronous ingestion.", '
+            '"category": "system_design", "subcategory": "event_driven_rag", '
+            '"source_basis": "JD: Kafka pipelines + Portfolio: BeetleBot", "expected_concepts": ["backpressure", "idempotency"]}'
+            ']}',
+            {"model": "gpt-4o", "input_tokens": 350, "output_tokens": 180, "total_tokens": 530, "latency_ms": 95},
+        )
+
+    async def _fake_tts(**kwargs):
+        return (
+            b"ID3planmp3",
+            {"model": "gpt-4o-mini-tts", "voice": "coral", "char_count": 40, "estimated_cost_usd": 0.001, "latency_ms": 25},
+        )
+
+    async def _fake_embed(texts, **_kwargs):
+        return [[0.1] * 8 for _ in texts], {"model": "text-embedding-3-small", "input_tokens": 10, "total_tokens": 10, "latency_ms": 5}
+
+    monkeypatch.setattr(services.rag_store.openai_client, "create_embeddings", _fake_embed)
+    monkeypatch.setattr(services.orchestrator.openai_client, "create_response", _fake_plan_resp)
+    monkeypatch.setattr(services.orchestrator.openai_client, "synthesize_speech", _fake_tts)
+
+    sid = client.post(
+        "/api/sessions",
+        json={"title": "Dossier Plan Test", "role_title": "Principal AI Architect", "audio_consent_granted": True},
+    ).json()["id"]
+
+    prep = client.post(
+        f"/api/sessions/{sid}/mock/prepare",
+        json={
+            "count": 2,
+            "job_description_text": "Looking for Principal AI Architect experienced in Kafka event pipelines and Azure AI Search RAG.",
+            "speak_first": True,
+            "voice": "coral",
+        },
+    )
+    assert prep.status_code == 200
+    body = prep.json()
+    assert len(body["questions"]) == 2
+    assert body["questions"][0]["status"] == "classified"
+    assert body["questions"][1]["status"] == "prepared"
+    assert body["prep_brief"]["candidate_skills"] == ["LangGraph", "Azure AI Search", "FastAPI"]
+    assert base64.b64decode(body["audio_b64"]) == b"ID3planmp3"
+    assert any("Kafka event pipelines" in p for p in seen_prompts)
+    assert any("Sherlook AI" in p for p in seen_prompts)
+
+    # Next Mock Question pops queued Q2 cleanly without calling create_response again
+    called_before = len(seen_prompts)
+    nxt = client.post(
+        f"/api/sessions/{sid}/mock/next-question",
+        json={"focus": "auto", "speak": True},
+    )
+    assert nxt.status_code == 200
+    assert len(seen_prompts) == called_before
+    assert "BeetleBot" in nxt.json()["question"]["question_text"]
+    assert nxt.json()["question"]["status"] == "classified"
+

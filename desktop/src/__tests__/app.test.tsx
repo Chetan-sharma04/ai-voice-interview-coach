@@ -1,7 +1,8 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AnswerEnginePanel } from '../features/answers/AnswerEnginePanel';
 import { DashboardView } from '../features/dashboard/DashboardView';
+import { InterviewWorkspace } from '../features/interview/InterviewWorkspace';
 import { SettingsView } from '../features/settings/SettingsView';
 import { useCopilotStore } from '../stores/useCopilotStore';
 import type { AnswerSuggestionItem, QuestionItem } from '../types';
@@ -34,8 +35,12 @@ describe('Interview Copilot Desktop Store & UI', () => {
         openai_fast_model: 'gpt-4o-mini',
         openai_transcription_provider: 'openai',
         openai_transcription_model: 'gpt-4o-mini-transcribe',
+        openai_tts_model: 'gpt-4o-mini-tts',
+        openai_tts_voice: 'coral',
         openai_embedding_model: 'text-embedding-3-small',
         auto_generate_answers: true,
+        auto_speak_questions: true,
+        auto_speak_feedback: false,
         require_explicit_audio_consent: true,
         window_opacity: 0.94,
         always_on_top: true,
@@ -138,9 +143,10 @@ describe('Interview Copilot Desktop Store & UI', () => {
     expect(cur.status).toBe('paused');
   });
 
-  it('renders Dashboard status cards and session start controls', () => {
+  it('renders Dashboard status cards, JD input, and session start controls', () => {
     render(<DashboardView />);
     expect(screen.getByText('Connected (127.0.0.1:8765)')).toBeInTheDocument();
+    expect(screen.getByLabelText(/Target Job Description/i)).toBeInTheDocument();
     expect(screen.getByText('Start Session')).toBeInTheDocument();
   });
 
@@ -190,11 +196,93 @@ describe('Interview Copilot Desktop Store & UI', () => {
     expect(screen.getByText('Sherlook AI')).toBeInTheDocument();
   });
 
-  it('renders masked OpenAI key state in Settings without exposing raw secret', () => {
+  it('renders masked OpenAI key state and female voice selector in Settings', () => {
     render(<SettingsView />);
     expect(screen.getByText(/Key Stored \(sk-ab...1234\)/)).toBeInTheDocument();
+    expect(screen.getByDisplayValue(/coral/i)).toBeInTheDocument();
     const input = screen.getByLabelText(/Update OpenAI API Key/i) as HTMLInputElement;
     expect(input.type).toBe('password');
     expect(input.value).toBe('');
+  });
+
+  it('renders mock evaluation accuracy scorecard and interview voice room controls', () => {
+    const q: QuestionItem = {
+      id: 'q-eval',
+      session_id: 's-eval',
+      question_text: 'Why separate PostgreSQL from Azure AI Search in Sherlook AI?',
+      category: 'technical',
+      is_follow_up: false,
+      confidence: 0.92,
+      status: 'answered',
+      created_at: new Date().toISOString(),
+    };
+    const evalAnswer: AnswerSuggestionItem = {
+      id: 'a-eval',
+      session_id: 's-eval',
+      question_id: 'q-eval',
+      engine: 'mock_eval',
+      model: 'gpt-4o',
+      direct_answer: 'Strong ACID vs hybrid vector boundary explanation.',
+      full_markdown: '## Score: 86/100\n\n## What You Nailed\n- Separated OLTP and RAG indexes.',
+      structured_json: {
+        engine: 'mock_eval',
+        mode: 'mock_evaluation',
+        overall_score: 86,
+        rubric: {
+          technical_accuracy: 22,
+          kb_grounding: 22,
+          depth_tradeoffs: 21,
+          clarity: 21,
+        },
+        ideal_answer: 'In Sherlook AI, PostgreSQL manages transactional case audits while Azure AI Search indexes RFPs.',
+        sections: {},
+      },
+      confidence: 'high',
+      confidence_score: 0.86,
+      status: 'completed',
+      latency_ms: 195,
+      created_at: new Date().toISOString(),
+    };
+
+    render(
+      <AnswerEnginePanel
+        question={q}
+        answer={evalAnswer}
+        onFollowUpProbe={vi.fn()}
+        onNextQuestion={vi.fn()}
+        onSpeakText={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Accuracy Score: 86/100')).toBeInTheDocument();
+    expect(screen.getByText('Tech Accuracy: 22/25')).toBeInTheDocument();
+    expect(screen.getByText('Resume & JD: 22/25')).toBeInTheDocument();
+    expect(screen.getByText('Hear Ideal Answer')).toBeInTheDocument();
+
+    useCopilotStore.setState({
+      activeSession: {
+        id: 's-eval',
+        title: 'AI Voice Mock Session',
+        session_type: 'mixed',
+        status: 'active',
+        audio_consent_granted: true,
+        started_at: new Date().toISOString(),
+        total_active_seconds: 0,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        transcripts: [],
+        questions: [q],
+        answers: [evalAnswer],
+        notes: [],
+      },
+      selectedQuestionId: 'q-eval',
+    });
+
+    cleanup();
+    render(<InterviewWorkspace />);
+    expect(screen.getByText('Prepare Plan (6 Qs)')).toBeInTheDocument();
+    expect(screen.getAllByText('Next Mock Question').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Speak Answer')).toBeInTheDocument();
+    expect(screen.queryByText(/Capture Screen/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Listen Interviewer/i)).not.toBeInTheDocument();
   });
 });

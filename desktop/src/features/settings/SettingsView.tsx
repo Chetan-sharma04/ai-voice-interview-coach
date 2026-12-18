@@ -24,9 +24,11 @@ export function SettingsView() {
   const [fastModel, setFastModel] = useState('gpt-4o-mini');
   const [sttProvider, setSttProvider] = useState('openai');
   const [sttModel, setSttModel] = useState('gpt-4o-mini-transcribe');
+  const [ttsModel, setTtsModel] = useState('gpt-4o-mini-tts');
+  const [ttsVoice, setTtsVoice] = useState('coral');
+  const [autoSpeakQuestions, setAutoSpeakQuestions] = useState(true);
   const [embModel, setEmbModel] = useState('text-embedding-3-small');
   const [micId, setMicId] = useState('');
-  const [sysId, setSysId] = useState('');
   const [requireConsent, setRequireConsent] = useState(true);
   const [autoGenerate, setAutoGenerate] = useState(true);
   const [shortcuts, setShortcuts] = useState<Record<string, string>>({});
@@ -39,9 +41,11 @@ export function SettingsView() {
     setFastModel(settings.openai_fast_model);
     setSttProvider(settings.openai_transcription_provider);
     setSttModel(settings.openai_transcription_model);
+    setTtsModel(settings.openai_tts_model || 'gpt-4o-mini-tts');
+    setTtsVoice(settings.openai_tts_voice || 'coral');
+    setAutoSpeakQuestions(settings.auto_speak_questions ?? true);
     setEmbModel(settings.openai_embedding_model);
     setMicId(settings.mic_device_id || '');
-    setSysId(settings.system_audio_device_id || '');
     setRequireConsent(settings.require_explicit_audio_consent);
     setAutoGenerate(settings.auto_generate_answers);
     setShortcuts(settings.shortcuts || {});
@@ -54,9 +58,11 @@ export function SettingsView() {
       openai_fast_model: fastModel,
       openai_transcription_provider: sttProvider,
       openai_transcription_model: sttModel,
+      openai_tts_model: ttsModel,
+      openai_tts_voice: ttsVoice,
+      auto_speak_questions: autoSpeakQuestions,
       openai_embedding_model: embModel,
       mic_device_id: micId || null,
-      system_audio_device_id: sysId || null,
       require_explicit_audio_consent: requireConsent,
       auto_generate_answers: autoGenerate,
       window_opacity: opacity,
@@ -74,11 +80,6 @@ export function SettingsView() {
     setApiKeyInput('');
     await Promise.all([refreshSettingsAndUsage(), refreshHealth()]);
     setFeedback('Settings saved securely on Python backend (127.0.0.1:8765).');
-  };
-
-  const handleOpacityChange = async (val: number) => {
-    setWindowFlags({ opacity: val });
-    await window.copilotAPI?.window.setOpacity(val);
   };
 
   const handleToggleTop = async (val: boolean) => {
@@ -99,7 +100,6 @@ export function SettingsView() {
   };
 
   const micDevices = audioDevices.filter((d) => d.kind === 'microphone');
-  const sysDevices = audioDevices.filter((d) => d.kind === 'system_audio');
 
   return (
     <div className="scroll-area stack-md">
@@ -172,14 +172,6 @@ export function SettingsView() {
 
           <div className="grid-2">
             <div>
-              <label className="label">Transcription Provider</label>
-              <input
-                className="input"
-                value={sttProvider}
-                onChange={(e) => setSttProvider(e.target.value)}
-              />
-            </div>
-            <div>
               <label className="label">Transcription Model</label>
               <input
                 className="input"
@@ -187,15 +179,45 @@ export function SettingsView() {
                 onChange={(e) => setSttModel(e.target.value)}
               />
             </div>
+            <div>
+              <label className="label">AI Interviewer TTS Voice (Female Recommended)</label>
+              <select className="select" value={ttsVoice} onChange={(e) => setTtsVoice(e.target.value)}>
+                <option value="coral">coral — Warm, Clear Female Interviewer</option>
+                <option value="nova">nova — Crisp, Confident Female Interviewer</option>
+                <option value="shimmer">shimmer — Expressive Female Interviewer</option>
+                <option value="sage">sage — Calm, Measured Female Interviewer</option>
+                <option value="alloy">alloy — Neutral Voice</option>
+                <option value="ash">ash — Clear Male Voice</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid-2">
+            <div>
+              <label className="label">TTS Speech Model</label>
+              <select className="select" value={ttsModel} onChange={(e) => setTtsModel(e.target.value)}>
+                <option value="gpt-4o-mini-tts">gpt-4o-mini-tts (Expressive Voice Coaching)</option>
+                <option value="tts-1">tts-1 (Low Latency)</option>
+                <option value="tts-1-hd">tts-1-hd (High Definition)</option>
+              </select>
+            </div>
+            <div>
+              <label className="label">Transcription Provider</label>
+              <input
+                className="input"
+                value={sttProvider}
+                onChange={(e) => setSttProvider(e.target.value)}
+              />
+            </div>
           </div>
         </div>
 
-        {/* Audio Devices & macOS Permissions */}
+        {/* Microphone Device & Permissions */}
         <div className="card stack-md">
           <div className="card-header" style={{ marginBottom: 0 }}>
             <div className="row">
               <Mic size={15} color="var(--accent-emerald)" />
-              <h3 className="card-title">macOS Audio Devices &amp; Permissions (macOS 14.2+)</h3>
+              <h3 className="card-title">macOS Microphone &amp; Voice Practice Permissions</h3>
             </div>
             <button
               type="button"
@@ -212,48 +234,28 @@ export function SettingsView() {
                 <span>Microphone Permission:</span>
                 <span className="pill">{permissions?.microphone || 'unknown'}</span>
               </div>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() =>
-                  void window.copilotAPI?.audio
-                    .requestPermission('mic')
-                    .then(() => refreshAudioSystem())
-                }
-              >
-                Request Microphone Permission
-              </button>
-            </div>
-
-            <div className="stack-sm">
-              <div className="row-between">
-                <span>System Audio Permission:</span>
-                <span className="pill">{permissions?.system_audio || 'unknown'}</span>
-              </div>
               <div className="row" style={{ flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   className="btn btn-sm"
                   onClick={() =>
                     void window.copilotAPI?.audio
-                      .requestPermission('system')
+                      .requestPermission('mic')
                       .then(() => refreshAudioSystem())
                   }
                 >
-                  Request System Audio
+                  Request Microphone Permission
                 </button>
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={() => void window.copilotAPI?.audio.openPrivacySettings('system')}
+                  onClick={() => void window.copilotAPI?.audio.openPrivacySettings('mic')}
                 >
                   Open Privacy Settings
                 </button>
               </div>
             </div>
-          </div>
 
-          <div className="grid-2">
             <div>
               <label className="label">Microphone Input Device</label>
               <select className="select" value={micId} onChange={(e) => setMicId(e.target.value)}>
@@ -261,18 +263,6 @@ export function SettingsView() {
                 {micDevices.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.name} ({d.channels}ch · {d.sample_rate}Hz)
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="label">System Audio Source (macOS 14.2+ Tap / Loopback)</label>
-              <select className="select" value={sysId} onChange={(e) => setSysId(e.target.value)}>
-                <option value="">macOS System Audio (CoreAudio Process Tap)</option>
-                {sysDevices.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
                   </option>
                 ))}
               </select>
@@ -287,26 +277,14 @@ export function SettingsView() {
             <h3 className="card-title">Window Behavior &amp; Global Keyboard Shortcuts</h3>
           </div>
 
-          <div className="grid-3">
-            <div>
-              <label className="label">Window Opacity ({Math.round(opacity * 100)}%)</label>
-              <input
-                type="range"
-                min={0.35}
-                max={1.0}
-                step={0.01}
-                value={opacity}
-                onChange={(e) => void handleOpacityChange(Number(e.target.value))}
-                style={{ width: '100%' }}
-              />
-            </div>
+          <div className="grid-2">
             <label className="row" style={{ cursor: 'pointer' }}>
               <input
                 type="checkbox"
                 checked={alwaysOnTop}
                 onChange={(e) => void handleToggleTop(e.target.checked)}
               />
-              <span>Always On Top (Floating)</span>
+              <span>Pin Window On Top (Optional)</span>
             </label>
             <label className="row" style={{ cursor: 'pointer' }}>
               <input
@@ -314,7 +292,7 @@ export function SettingsView() {
                 checked={compactMode}
                 onChange={(e) => void handleToggleCompact(e.target.checked)}
               />
-              <span>Compact HUD Mode</span>
+              <span>Narrow Window Layout</span>
             </label>
           </div>
 
@@ -344,7 +322,15 @@ export function SettingsView() {
               checked={requireConsent}
               onChange={(e) => setRequireConsent(e.target.checked)}
             />
-            <span>Require explicit audio consent before capturing microphone or system audio</span>
+            <span>Require explicit audio consent before capturing microphone practice speech</span>
+          </label>
+          <label className="row" style={{ cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={autoSpeakQuestions}
+              onChange={(e) => setAutoSpeakQuestions(e.target.checked)}
+            />
+            <span>Automatically speak new AI mock interview questions aloud</span>
           </label>
           <label className="row" style={{ cursor: 'pointer' }}>
             <input
@@ -352,7 +338,7 @@ export function SettingsView() {
               checked={autoGenerate}
               onChange={(e) => setAutoGenerate(e.target.checked)}
             />
-            <span>Automatically generate Answers when a new interviewer question is detected</span>
+            <span>Automatically grade or generate feedback after finalized practice prompts</span>
           </label>
         </div>
 

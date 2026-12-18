@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     openai_fast_model: str = Field(default="gpt-4o-mini")
     openai_transcription_provider: str = Field(default="openai")
     openai_transcription_model: str = Field(default="gpt-4o-mini-transcribe")
+    openai_tts_model: str = Field(default="gpt-4o-mini-tts")
+    openai_tts_voice: str = Field(default="coral")
     openai_embedding_model: str = Field(default="text-embedding-3-small")
     openai_timeout_seconds: float = Field(default=45.0)
     openai_max_retries: int = Field(default=2)

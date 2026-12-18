@@ -39,7 +39,6 @@ export function App() {
   const setActiveTab = useCopilotStore((s) => s.setActiveTab);
   const compactMode = useCopilotStore((s) => s.compactMode);
   const alwaysOnTop = useCopilotStore((s) => s.alwaysOnTop);
-  const opacity = useCopilotStore((s) => s.opacity);
   const setWindowFlags = useCopilotStore((s) => s.setWindowFlags);
   const bootstrap = useCopilotStore((s) => s.bootstrap);
   const bannerError = useCopilotStore((s) => s.bannerError);
@@ -70,19 +69,19 @@ export function App() {
   return (
     <div
       className="app-shell"
-      style={{ background: `rgba(10, 14, 24, ${Math.max(0.75, opacity)})` }}
+      style={{ background: 'var(--bg-base)' }}
     >
       {/* Draggable macOS Titlebar */}
       <header className="titlebar">
         <div className="brand-group">
-          <span className="brand-title">Interview Copilot</span>
+          <span className="brand-title">AI Voice Interview Coach</span>
           <span className={`pill ${health?.status === 'ok' ? 'pill-emerald' : 'pill-rose'}`}>
             {health?.status === 'ok' ? '127.0.0.1:8765' : 'Backend Offline'}
           </span>
           {recordingActive && (
             <span className="pill pill-rose">
               <span className="recording-dot" />
-              Recording
+              Mic Active
             </span>
           )}
         </div>

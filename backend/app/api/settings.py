@@ -81,17 +81,21 @@ def get_settings(db: Session = Depends(get_db)) -> SettingsOut:
         openai_transcription_model=_read_setting(
             db, "openai_transcription_model", settings.openai_transcription_model
         ),
+        openai_tts_model=_read_setting(db, "openai_tts_model", settings.openai_tts_model),
+        openai_tts_voice=_read_setting(db, "openai_tts_voice", settings.openai_tts_voice),
         openai_embedding_model=_read_setting(
             db, "openai_embedding_model", settings.openai_embedding_model
         ),
         auto_generate_answers=bool(_read_setting(db, "auto_generate_answers", True)),
+        auto_speak_questions=bool(_read_setting(db, "auto_speak_questions", True)),
+        auto_speak_feedback=bool(_read_setting(db, "auto_speak_feedback", False)),
         require_explicit_audio_consent=bool(
             _read_setting(db, "require_explicit_audio_consent", True)
         ),
         mic_device_id=_read_setting(db, "mic_device_id", None),
         system_audio_device_id=_read_setting(db, "system_audio_device_id", None),
-        window_opacity=float(_read_setting(db, "window_opacity", 0.94)),
-        always_on_top=bool(_read_setting(db, "always_on_top", True)),
+        window_opacity=float(_read_setting(db, "window_opacity", 1.0)),
+        always_on_top=bool(_read_setting(db, "always_on_top", False)),
         compact_mode=bool(_read_setting(db, "compact_mode", False)),
         shortcuts=dict(_read_setting(db, "shortcuts", DEFAULT_APP_SETTINGS["shortcuts"][0])),
     )
@@ -109,8 +113,12 @@ def update_settings(
         "openai_fast_model",
         "openai_transcription_provider",
         "openai_transcription_model",
+        "openai_tts_model",
+        "openai_tts_voice",
         "openai_embedding_model",
         "auto_generate_answers",
+        "auto_speak_questions",
+        "auto_speak_feedback",
         "require_explicit_audio_consent",
         "mic_device_id",
         "system_audio_device_id",

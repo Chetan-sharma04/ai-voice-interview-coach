@@ -5,12 +5,15 @@ import type {
   HealthResponse,
   InterviewNoteItem,
   KnowledgeDocument,
+  MockPrepareResponse,
+  MockQuestionResponse,
   ProjectProfile,
   QuestionItem,
   RetrievalHit,
   SessionDetail,
   SessionSummary,
   SessionType,
+  SpeakResponse,
   UsageSummary,
 } from '../types';
 
@@ -78,8 +81,49 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  askVision: (sessionId: string, payload: { image_b64: string; prompt_hint?: string }) =>
-    request<QuestionItem>(`/api/sessions/${sessionId}/ask-vision`, {
+  prepareMockInterview: (
+    sessionId: string,
+    payload: {
+      count?: number;
+      job_description_text?: string;
+      speak_first?: boolean;
+      voice?: string;
+    } = {}
+  ) =>
+    request<MockPrepareResponse>(`/api/sessions/${sessionId}/mock/prepare`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  nextMockQuestion: (
+    sessionId: string,
+    payload: {
+      focus?: 'auto' | 'technical' | 'coding' | 'system_design' | 'hr';
+      parent_question_id?: string;
+      question_id?: string;
+      regenerate?: boolean;
+      speak?: boolean;
+      voice?: string;
+    } = {}
+  ) =>
+    request<MockQuestionResponse>(`/api/sessions/${sessionId}/mock/next-question`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  evaluateMockAnswer: (
+    sessionId: string,
+    payload: {
+      question_id: string;
+      answer_text: string;
+      source?: 'microphone' | 'manual';
+      record_transcript?: boolean;
+    }
+  ) =>
+    request<{ status: string; question_id: string }>(`/api/sessions/${sessionId}/mock/evaluate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  speakText: (sessionId: string, payload: { text: string; voice?: string }) =>
+    request<SpeakResponse>(`/api/sessions/${sessionId}/speak`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

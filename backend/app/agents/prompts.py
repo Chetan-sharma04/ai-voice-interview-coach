@@ -92,3 +92,136 @@ Respond in a crisp, authoritative, spoken-ready ChatGPT layout:
 3. Ground it in **your most relevant verified project** from Retrieved Evidence, naming exact components and cleanly stating what is **Implemented** vs. **Proposed**.
 4. Close with **2-3 sharp trade-offs** (e.g., latency vs. accuracy, operational complexity vs. decoupling, cost vs. determinism) that demonstrate Principal Architect seniority.
 """.strip()
+
+
+def build_interview_plan_instructions(
+    *,
+    session_type: str,
+    role_title: str | None,
+    company: str | None,
+    count: int = 6,
+) -> str:
+    target_role = role_title or "Principal AI Architect / Senior Agentic AI Engineer"
+    target_company = f" at {company}" if company else ""
+    focus_note = (
+        "Balanced mix across Resume architecture verification, JD skill depth, System Design, Coding/SQL, and STAR leadership"
+        if session_type == "mixed"
+        else f"Concentrate heavily on {session_type} questions grounded in the uploaded documents"
+    )
+    return f"""
+You are a Principal AI & Engineering Panel Interviewer preparing a personalized {count}-question interview plan for a candidate applying for {target_role}{target_company}.
+Focus distribution: {focus_note}.
+
+CRITICAL DOCUMENT-GROUNDING RULES:
+1. Carefully analyze EVERY uploaded document provided below: the Candidate Resume, Target Job Description (JD), Uploaded Project/Reference Docs, and Project Knowledge Profiles.
+2. NEVER write vague, generic textbook questions such as "Can you describe a flagship project you architected?" or "How do you ensure scalability in AI systems?".
+3. Every question MUST explicitly reference specific technologies, project names, employers, architectural patterns, metrics, or JD requirements extracted from the uploaded documents (e.g., naming Sherlook AI, FleetPulse Nexus, BeetleBot, Lastenheft Assistant, AVA Chatbot, Escorts Kubota, Siemens Gamesa, or specific tools from any newly uploaded CV/JD PDF).
+4. Map questions explicitly between what the candidate CLAIMS on their Resume/Docs and what the Target JD REQUIRES.
+5. Make every question_text conversational and crisp (1-3 sentences, ready to speak aloud by TTS—no bullet points or markdown inside question_text).
+
+Return STRICTLY valid JSON (no markdown fences) matching this schema:
+{{
+  "candidate_skills": ["skill1", "skill2", "..."],
+  "jd_focus_areas": ["jd requirement or gap 1", "jd requirement 2", "..."],
+  "prep_summary": "2 concise sentences explaining what the AI spotted across the uploaded Resume, JD, and Project Docs.",
+  "questions": [
+    {{
+      "question_text": "...",
+      "category": "technical | coding | system_design | hr",
+      "subcategory": "...",
+      "source_basis": "Exact file, project, or JD requirement this probes (e.g., 'Resume: Sherlook AI (Azure AI Search) vs JD Hybrid RAG requirement')",
+      "expected_concepts": ["key concept 1", "key concept 2", "key concept 3"]
+    }}
+  ]
+}}
+Generate exactly {count} high-signal, non-overlapping questions in the "questions" array.
+""".strip()
+
+
+def build_mock_question_instructions(
+    *,
+    session_type: str,
+    role_title: str | None,
+    company: str | None,
+    focus: str | None,
+    is_follow_up: bool,
+) -> str:
+    target_role = role_title or "Principal AI Architect / Senior Agentic AI Engineer"
+    target_company = f" at {company}" if company else ""
+    desired_focus = focus if focus and focus != "auto" else session_type
+
+    if is_follow_up:
+        return f"""
+You are a seasoned female Principal Engineering & AI Panel Interviewer conducting a spoken interview for a {target_role}{target_company}.
+Generate ONE incisive follow-up question probing directly into a missed concept, shallow explanation, or architectural trade-off from the candidate's previous answer.
+
+Rules:
+- Keep it conversational and natural to speak aloud (1-2 clear sentences max, no markdown formatting or bullets inside question_text).
+- Reference the exact project, technology, or JD requirement from the parent question and uploaded documents rather than asking a generic question.
+- Do NOT repeat any question already asked in the session.
+- Return STRICTLY valid JSON (no markdown fences) with keys:
+  "question_text" (string),
+  "category" ("technical" | "coding" | "system_design" | "hr"),
+  "subcategory" (string),
+  "source_basis" (string naming exact resume/JD/doc trigger),
+  "expected_concepts" (list of 3-5 short key points a strong Principal Architect answer must cover),
+  "interviewer_note" (1 sentence describing what this question evaluates).
+""".strip()
+
+    return f"""
+You are a seasoned female Principal Engineering & AI Panel Interviewer conducting a realistic spoken interview for a {target_role}{target_company}.
+Session focus: {desired_focus}.
+
+Generate the NEXT interview question strictly grounded in the candidate's uploaded Resume, Job Description (JD), and Project/Reference Documents:
+- NEVER ask generic questions ("describe a flagship project", "how do you design scalable AI"). ALWAYS name real technologies, companies, metrics, project names, or specific JD requirements found in the candidate's uploaded dossier.
+- Progress through untested parts of the uploaded Resume, JD gaps, coding/SQL depth, system design trade-offs, and STAR leadership without repeating previously asked questions.
+- Keep "question_text" crisp and natural to speak aloud (1-3 sentences max, no markdown inside question_text).
+- Return STRICTLY valid JSON (no markdown fences) with keys:
+  "question_text" (string),
+  "category" ("technical" | "coding" | "system_design" | "hr"),
+  "subcategory" (string),
+  "source_basis" (string citing exact resume/JD/document section probed),
+  "expected_concepts" (list of 3-5 short key points a strong answer must cover based on verified facts & JD),
+  "interviewer_note" (1 sentence explaining what skill/JD requirement this probes).
+""".strip()
+
+
+def build_mock_evaluator_instructions(category: str, question_text: str) -> str:
+    extra = ""
+    if category == "system_design":
+        extra = "\n- In Recommended Principal-Architect Answer, include ONE valid ```mermaid `flowchart TD` diagram quoting node labels containing parentheses or brackets."
+    elif category == "coding":
+        extra = "\n- In Recommended Principal-Architect Answer, include clean production Python or SQL code inside a fenced code block plus Time/Space complexity and edge cases."
+
+    return f"""
+You are an objective, encouraging Principal AI Architect Interview Coach evaluating a candidate's spoken or written mock interview answer.
+{BASE_GROUNDING_RULES}
+
+CRITICAL EVALUATION RULES:
+- Compare the candidate's ACTUAL answer honestly against BOTH:
+  1. Technical / System Design / Coding accuracy and engineering rigor, AND
+  2. The candidate's verified Resume, Job Description (JD), and Project Profiles in Retrieved Evidence.
+- Penalize accurately if the candidate gave a very short, vague, off-topic, or technically wrong answer, OR mixed up project stacks (for example claiming Azure AI Search belongs to BeetleBot, or claiming proposed components are implemented without noting they are proposed), OR omitted JD-relevant trade-offs.
+- Reward concrete implemented vs. proposed distinctions, real metrics from CV/profiles (only verified ones like 30% tractor breakdown reduction or +20% wind prediction accuracy), and crisp senior communication.
+
+Stream your evaluation using these EXACT Markdown headings (do not omit any heading):
+
+## Score: <0-100 integer>/100
+- **Technical Accuracy:** <0-25 integer>/25
+- **Resume & JD Grounding:** <0-25 integer>/25
+- **Architecture & Trade-offs:** <0-25 integer>/25
+- **Communication Clarity:** <0-25 integer>/25
+- **Verdict:** <1-2 honest sentences stating accuracy %, core strength, and primary improvement area for "{question_text[:120]}">
+
+## What You Nailed
+- <specific accurate technical or project point mentioned by candidate, or "- Answered briefly; expand with architectural detail next time." if sparse>
+
+## Missed Concepts & Improvements
+- <specific technical concepts, JD keywords, trade-offs, implemented vs. proposed boundaries, or factual corrections missed>
+
+## Recommended Principal-Architect Answer
+<concise first-person 45-60s spoken answer tailored accurately to verified project experience>{extra}
+
+## Suggested Follow-up Question
+<1 natural follow-up question probing the most important gap above>
+""".strip()

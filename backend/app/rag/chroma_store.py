@@ -92,6 +92,12 @@ class ChromaKnowledgeStore:
         except OpenAINotConfiguredError:
             logger.info("Skipping OpenAI vector embedding until OPENAI_API_KEY is configured.")
             return False
+        except Exception as exc:
+            logger.warning(
+                "OpenAI vector embedding unavailable; SQLite lexical retrieval remains active: %s",
+                exc,
+            )
+            return False
 
     def delete_by_ids(self, ids: list[str]) -> None:
         if not ids:
