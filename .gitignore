@@ -1,0 +1,43 @@
+# Logs and OS
+.DS_Store
+*.log
+npm-debug.log*
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Node / Electron
+desktop/node_modules/
+desktop/dist/
+desktop/dist-electron/
+desktop/release/
+desktop/out/
+desktop/.vite/
+
+# Native compiled binary (built via setup/build script)
+desktop/electron/native/macos-audio-helper
+desktop/electron/native/InterviewCopilotAudioHelper.app/
+
+# Environment & Secrets
+.env
+backend/.env
+desktop/.env
+*.local
+
+# Local user data & uploaded knowledge (privacy: keep local data untracked)
+local_data/*
+!local_data/.gitkeep
+knowledge/resume/*
+!knowledge/resume/.gitkeep
+knowledge/job_descriptions/*
+!knowledge/job_descriptions/.gitkeep

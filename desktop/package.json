@@ -1,0 +1,72 @@
+{
+  "name": "interview-copilot-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first macOS Desktop AI Interview Preparation & Permitted Assistance App",
+  "main": "dist-electron/main/index.js",
+  "scripts": {
+    "dev:vite": "vite --port 5173 --strictPort",
+    "dev:electron": "npm run build:electron && npx wait-on http://127.0.0.1:5173 && electron .",
+    "dev": "concurrently -k \"npm:dev:vite\" \"npm:dev:electron\"",
+    "build:native": "bash electron/native/build-helper.sh",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build:renderer": "vite build",
+    "build": "npm run build:electron && npm run build:renderer",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "package:mac:dir": "npm run build && npm run build:native && electron-builder --mac dir && codesign --force --deep --sign - \"release/mac-arm64/Interview Copilot.app\"",
+    "package:mac": "npm run build && npm run build:native && electron-builder --mac"
+  },
+  "dependencies": {
+    "lucide-react": "^0.468.0",
+    "mermaid": "^11.4.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "zustand": "^5.0.2"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.1.0",
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.17",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.0",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "jsdom": "^25.0.1",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.6",
+    "vitest": "^2.1.8",
+    "wait-on": "^8.0.1"
+  },
+  "build": {
+    "appId": "com.interviewcopilot.desktop",
+    "productName": "Interview Copilot",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "electron/native/InterviewCopilotAudioHelper.app",
+        "to": "native/InterviewCopilotAudioHelper.app"
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": ["dir", "dmg"],
+      "minimumSystemVersion": "14.2.0",
+      "identity": null,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Interview Copilot captures microphone audio locally in memory for live interview transcription when explicitly started by you.",
+        "NSAudioCaptureUsageDescription": "Interview Copilot captures system audio locally in memory for live interviewer transcription on macOS 14.2+ when explicitly started by you.",
+        "NSScreenCaptureUsageDescription": "Interview Copilot uses macOS Audio/Screen permission only when system audio capture is explicitly enabled by you."
+      }
+    }
+  }
+}

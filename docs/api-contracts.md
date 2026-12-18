@@ -1,0 +1,69 @@
+# API & WebSocket Contracts
+
+Base URL (localhost only): `http://127.0.0.1:8765`  
+WebSocket URL: `ws://127.0.0.1:8765/ws/sessions/{session_id}`
+
+## 1. REST Endpoints
+
+### Health
+- `GET /api/health` -> `{ status, database, chroma, openai_configured, raw_audio_persistence, bind_host, bind_port }`
+
+### Sessions, Transcripts, Questions, Notes & Analytics
+- `POST /api/sessions` — Create and start a new interview session.
+- `GET /api/sessions` — List session history.
+- `GET /api/sessions/{session_id}` — Fetch full session detail (transcripts, questions, answers, notes, analytics).
+- `PATCH /api/sessions/{session_id}` — Update title, devices, or `audio_consent_granted`.
+- `POST /api/sessions/{session_id}/pause` — Pause active session (emits `session.paused`).
+- `POST /api/sessions/{session_id}/resume` — Resume paused session (emits `session.resumed`).
+- `POST /api/sessions/{session_id}/stop` — Stop session, flush/clear audio buffers, cancel active stream (emits `session.stopped`).
+- `DELETE /api/sessions/{session_id}` — Permanently delete session and cascaded children.
+- `POST /api/sessions/{session_id}/transcripts/ingest` — Submit transcript turn and optionally trigger Question Intelligence + answer stream.
+- `POST /api/sessions/{session_id}/ask` — Ask an explicit question (with optional `category_override`, `parent_question_id`, `coding_language`).
+- `POST /api/sessions/{session_id}/answers/cancel` — Cancel active OpenAI Responses API stream.
+- `POST /api/sessions/{session_id}/notes`, `PUT /api/sessions/{session_id}/notes/{note_id}`, `DELETE /api/sessions/{session_id}/notes/{note_id}`.
+- `POST /api/sessions/{session_id}/analyze`, `GET /api/sessions/{session_id}/analytics`.
+
+### Knowledge Base & Project Profiles
+- `POST /api/knowledge/upload` — Multipart upload (`.pdf`, `.docx`, `.md`, `.txt`) with `doc_category` (`resume`, `job_description`, `project`, `general`).
+- `GET /api/knowledge/documents` — List uploaded documents & extracted metadata.
+- `POST /api/knowledge/documents/{document_id}/reindex` — Re-extract, re-chunk, and re-embed document.
+- `DELETE /api/knowledge/documents/{document_id}` — Delete document, chunks, Chroma vectors, and local uploaded copy.
+- `POST /api/knowledge/reindex-all` — Re-index all uploaded documents and project profiles.
+- `POST /api/knowledge/search` — Semantic + lexical hybrid retrieval test.
+- `GET /api/knowledge/profiles`, `POST /api/knowledge/profiles`, `PUT /api/knowledge/profiles/{profile_id}`, `DELETE /api/knowledge/profiles/{profile_id}`.
+
+### Settings, Usage & Privacy
+- `GET /api/settings` — Returns config with masked API key preview (`sk-ab...1234`), never plain key.
+- `PUT /api/settings` — Updates OpenAI key (write-only), models, audio device preferences, opacity, shortcuts, consent rules.
+- `GET /api/settings/usage` — Aggregated OpenAI token, audio second, and estimated USD cost usage.
+- `GET /api/settings/database/stats` — Row counts across tables + `raw_audio_files_on_disk` verification.
+- `POST /api/settings/database/migrate` — Run/verify Alembic migrations and seed profiles.
+- `DELETE /api/privacy/purge` — Delete all local sessions, documents, vectors, and usage logs (`include_profiles=false|true`, `include_settings=false|true`).
+
+## 2. Typed WebSocket Events
+
+Every server event uses envelope `{ "type": "<event>", "session_id": "<uuid>", "timestamp": "<iso8601>", "payload": { ... } }`:
+
+| Event Type | Payload Highlights |
+|---|---|
+| `audio.status` | `source`, `active`, `device_name`, `rms_db`, `peak_db`, `clipping`, `buffer_fill_pct`, `echo_suppressed_frames`, `health` |
+| `audio.error` | `source`, `code`, `message`, `recoverable` |
+| `transcript.partial` | `transcript_id`, `source`, `speaker_label`, `text`, `is_final: false`, `start_ms`, `end_ms` |
+| `transcript.final` | `transcript_id`, `source`, `speaker_label`, `text`, `is_final: true`, `start_ms`, `end_ms`, `provider`, `model` |
+| `question.detected` | `question_id`, `transcript_id`, `question_text`, `is_follow_up`, `parent_question_id`, `context_summary` |
+| `question.classified` | `question_id`, `category`, `subcategory`, `engine`, `confidence`, `is_follow_up` |
+| `answer.started` | `answer_id`, `question_id`, `engine`, `model` |
+| `answer.delta` | `answer_id`, `question_id`, `delta`, `accumulated_text` |
+| `answer.completed` | `answer_id`, `question_id`, `engine`, `model`, `direct_answer`, `full_markdown`, `structured_json`, `evidence_refs`, `confidence`, `confidence_score`, `latency_ms`, `usage` |
+| `answer.error` | `answer_id`, `question_id`, `code`, `message` |
+| `session.paused` | `status: "paused"`, `total_active_seconds` |
+| `session.resumed` | `status: "active"`, `total_active_seconds` |
+| `session.stopped` | `status: "stopped"`, `total_active_seconds` |
+
+### Client-to-Server WebSocket Messages
+- `audio.chunk`: `{ source, pcm_b64, timestamp_ms, sample_rate, channels, sample_format, device_name }`
+- `audio.control`: `{ action: "stop" | "error", source, code?, message? }`
+- `transcript.submit`: `{ source, speaker_label, text, is_final, auto_generate_answer }`
+- `question.trigger`: `{ question_id, coding_language? }`
+- `answer.cancel`: `{}`
+- `session.ping`: `{}`
