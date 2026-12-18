@@ -50,6 +50,8 @@ describe('Interview Copilot Desktop Store & UI', () => {
       sessions: [],
       profiles: [],
       activeSession: null,
+      plannedQuestionCount: 6,
+      selectedDifficulty: 'default',
       streamingTextByQuestion: {},
       audioError: null,
       bannerError: null,
@@ -143,10 +145,16 @@ describe('Interview Copilot Desktop Store & UI', () => {
     expect(cur.status).toBe('paused');
   });
 
-  it('renders Dashboard status cards, JD input, and session start controls', () => {
+  it('renders Dashboard status cards, question count/difficulty controls, and session start controls', () => {
     render(<DashboardView />);
     expect(screen.getByText('Connected (127.0.0.1:8765)')).toBeInTheDocument();
     expect(screen.getByLabelText(/Target Job Description/i)).toBeInTheDocument();
+    const countInput = screen.getByLabelText(/Number of Questions/i) as HTMLInputElement;
+    fireEvent.change(countInput, { target: { value: '15' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Difficult' }));
+    expect(useCopilotStore.getState().plannedQuestionCount).toBe(15);
+    expect(useCopilotStore.getState().selectedDifficulty).toBe('difficult');
+    expect(screen.getByText(/15 tailored difficult questions/i)).toBeInTheDocument();
     expect(screen.getByText('Start Session')).toBeInTheDocument();
   });
 
@@ -211,6 +219,7 @@ describe('Interview Copilot Desktop Store & UI', () => {
       session_id: 's-eval',
       question_text: 'Why separate PostgreSQL from Azure AI Search in Sherlook AI?',
       category: 'technical',
+      difficulty: 'difficult',
       is_follow_up: false,
       confidence: 0.92,
       status: 'answered',
@@ -254,6 +263,7 @@ describe('Interview Copilot Desktop Store & UI', () => {
       />
     );
     expect(screen.getByText('Accuracy Score: 86/100')).toBeInTheDocument();
+    expect(screen.getByText('Difficult')).toBeInTheDocument();
     expect(screen.getByText('Tech Accuracy: 22/25')).toBeInTheDocument();
     expect(screen.getByText('Resume & JD: 22/25')).toBeInTheDocument();
     expect(screen.getByText('Hear Ideal Answer')).toBeInTheDocument();
@@ -280,6 +290,7 @@ describe('Interview Copilot Desktop Store & UI', () => {
     cleanup();
     render(<InterviewWorkspace />);
     expect(screen.getByText('Prepare Plan (6 Qs)')).toBeInTheDocument();
+    expect(screen.getAllByText('Difficult').length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText('Next Mock Question').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('Speak Answer')).toBeInTheDocument();
     expect(screen.queryByText(/Capture Screen/i)).not.toBeInTheDocument();

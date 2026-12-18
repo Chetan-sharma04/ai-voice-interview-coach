@@ -1,6 +1,8 @@
 export type SessionStatus = 'active' | 'paused' | 'stopped';
 export type SessionType = 'mixed' | 'technical' | 'coding' | 'system_design' | 'hr';
 export type QuestionCategory = 'hr' | 'technical' | 'coding' | 'system_design';
+export type QuestionDifficulty = 'default' | 'easy' | 'medium' | 'difficult';
+export type QuestionDifficultyLevel = 'easy' | 'medium' | 'difficult';
 export type EngineType = 'answer' | 'coding' | 'system_design' | 'hr' | 'mock_eval';
 export type NavTab =
   | 'dashboard'
@@ -66,6 +68,7 @@ export interface QuestionItem {
   is_follow_up: boolean;
   parent_question_id?: string | null;
   context_summary?: string | null;
+  difficulty?: QuestionDifficultyLevel;
   confidence: number;
   status: string;
   created_at: string;

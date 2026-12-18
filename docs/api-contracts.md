@@ -18,8 +18,8 @@ WebSocket URL: `ws://127.0.0.1:8765/ws/sessions/{session_id}`
 - `POST /api/sessions/{session_id}/stop` — Stop session, flush/clear audio buffers, cancel active stream (emits `session.stopped`).
 - `DELETE /api/sessions/{session_id}` — Permanently delete session and cascaded children.
 - `POST /api/sessions/{session_id}/answers/cancel` — Cancel active OpenAI Responses API stream or mock evaluation.
-- `POST /api/sessions/{session_id}/mock/prepare` — Ingest optional inline JD text, analyze full Resume + JD + Portfolio dossier, prepare sequenced interview questions, and synthesize spoken Q1 MP3 (`audio_b64`).
-- `POST /api/sessions/{session_id}/mock/next-question` — Advance next prepared dossier question (or generate a fresh Resume/JD/Portfolio adaptive follow-up) + in-memory female OpenAI TTS MP3 (`audio_b64`).
+- `POST /api/sessions/{session_id}/mock/prepare` — Ingest optional inline JD text, analyze full Resume + JD + Portfolio dossier, prepare sequenced interview questions matching requested `count` (`1–30`) and `difficulty` (`default`, `easy`, `medium`, `difficult`), and synthesize spoken Q1 MP3 (`audio_b64`).
+- `POST /api/sessions/{session_id}/mock/next-question` — Advance next prepared dossier question matching requested `focus` and `difficulty` (or generate a fresh Resume/JD/Portfolio adaptive question/follow-up) + in-memory female OpenAI TTS MP3 (`audio_b64`).
 - `POST /api/sessions/{session_id}/mock/evaluate` — Evaluate candidate's spoken or typed answer against technical rigor and uploaded KB (`engine="mock_eval"`).
 - `POST /api/sessions/{session_id}/speak` — Synthesize question or ideal answer coaching speech in memory (`audio_b64`).
 - `POST /api/sessions/{session_id}/ask` — Practice an explicit custom question (`category_override`, `parent_question_id`, `coding_language`).
@@ -54,7 +54,7 @@ Every server event uses envelope `{ "type": "<event>", "session_id": "<uuid>", "
 | `transcript.partial` | `transcript_id`, `source`, `speaker_label`, `text`, `is_final: false`, `start_ms`, `end_ms` |
 | `transcript.final` | `transcript_id`, `source`, `speaker_label`, `text`, `is_final: true`, `start_ms`, `end_ms`, `provider`, `model` |
 | `question.detected` | `question_id`, `transcript_id`, `question_text`, `is_follow_up`, `parent_question_id`, `context_summary` |
-| `question.classified` | `question_id`, `category`, `subcategory`, `engine`, `confidence`, `is_follow_up` |
+| `question.classified` | `question_id`, `category`, `subcategory`, `difficulty`, `engine`, `confidence`, `is_follow_up` |
 | `answer.started` | `answer_id`, `question_id`, `engine`, `model` |
 | `answer.delta` | `answer_id`, `question_id`, `delta`, `accumulated_text` |
 | `answer.completed` | `answer_id`, `question_id`, `engine`, `model`, `direct_answer`, `full_markdown`, `structured_json`, `evidence_refs`, `confidence`, `confidence_score`, `latency_ms`, `usage` |

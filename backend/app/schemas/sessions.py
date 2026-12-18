@@ -65,6 +65,7 @@ class QuestionOut(BaseModel):
     is_follow_up: bool
     parent_question_id: str | None = None
     context_summary: str | None = None
+    difficulty: str = "medium"
     confidence: float
     status: str
     created_at: datetime
@@ -129,6 +130,7 @@ class AskVisionRequest(BaseModel):
 
 class MockQuestionRequest(BaseModel):
     focus: Literal["auto", "technical", "coding", "system_design", "hr"] = "auto"
+    difficulty: Literal["default", "easy", "medium", "difficult"] = "default"
     parent_question_id: str | None = None
     question_id: str | None = None
     regenerate: bool = False
@@ -137,7 +139,8 @@ class MockQuestionRequest(BaseModel):
 
 
 class MockPrepareRequest(BaseModel):
-    count: int = Field(default=6, ge=2, le=12)
+    count: int = Field(default=6, ge=1, le=30)
+    difficulty: Literal["default", "easy", "medium", "difficult"] = "default"
     job_description_text: str | None = Field(default=None, max_length=25000)
     speak_first: bool = True
     voice: str | None = None

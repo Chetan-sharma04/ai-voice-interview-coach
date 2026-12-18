@@ -8,7 +8,6 @@
 
 ## 2. Environment Setup
 ```bash
-cp .env.example .env
 cp backend/.env.example backend/.env
 # Add OPENAI_API_KEY=sk-... in backend/.env (or enter it in the Desktop Settings view)
 ```

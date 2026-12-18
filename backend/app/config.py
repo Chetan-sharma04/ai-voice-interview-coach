@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     """Runtime settings for the local-first Interview Copilot backend."""
 
     model_config = SettingsConfigDict(
-        env_file=(str(REPO_ROOT / ".env"), str(BACKEND_DIR / ".env")),
+        env_file=str(BACKEND_DIR / ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )

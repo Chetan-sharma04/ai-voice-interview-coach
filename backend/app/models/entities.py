@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -124,6 +125,20 @@ class Question(Base):
     answers: Mapped[list[AnswerSuggestion]] = relationship(
         back_populates="question", cascade="all, delete-orphan"
     )
+
+    @property
+    def difficulty(self) -> str:
+        """Parse normalized difficulty tag ('easy' | 'medium' | 'difficult') from context_summary."""
+        text = self.context_summary or ""
+        match = re.search(r"\[Difficulty:\s*(easy|medium|moderate|difficult|hard)\]", text, re.IGNORECASE)
+        if not match:
+            return "medium"
+        raw = match.group(1).lower()
+        if raw == "moderate":
+            return "medium"
+        if raw == "hard":
+            return "difficult"
+        return raw
 
 
 class AnswerSuggestion(Base):

@@ -17,6 +17,8 @@ import type {
   NavTab,
   PrepBrief,
   ProjectProfile,
+  QuestionDifficulty,
+  QuestionDifficultyLevel,
   QuestionItem,
   ServerWSEvent,
   SessionDetail,
@@ -68,11 +70,15 @@ interface CopilotState {
   profiles: ProjectProfile[];
   prepBrief: PrepBrief | null;
   pendingAutoPlayQuestionId: string | null;
+  plannedQuestionCount: number;
+  selectedDifficulty: QuestionDifficulty;
   analytics: AnalyticsReport | null;
 
   setActiveTab: (tab: NavTab) => void;
   setWorkspaceSubTab: (sub: CopilotState['workspaceSubTab']) => void;
   setSelectedQuestionId: (id: string | null) => void;
+  setPlannedQuestionCount: (count: number) => void;
+  setSelectedDifficulty: (difficulty: QuestionDifficulty) => void;
   setWsConnected: (connected: boolean) => void;
   setConsentModalOpen: (open: boolean) => void;
   clearError: () => void;
@@ -111,12 +117,14 @@ interface CopilotState {
 
   prepareMockInterview: (payload?: {
     count?: number;
+    difficulty?: QuestionDifficulty;
     job_description_text?: string;
     speak_first?: boolean;
     voice?: string;
   }) => Promise<MockPrepareResponse>;
   nextMockQuestion: (payload?: {
     focus?: 'auto' | 'technical' | 'coding' | 'system_design' | 'hr';
+    difficulty?: QuestionDifficulty;
     parent_question_id?: string;
     question_id?: string;
     regenerate?: boolean;
@@ -195,11 +203,16 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
   profiles: [],
   prepBrief: null,
   pendingAutoPlayQuestionId: null,
+  plannedQuestionCount: 6,
+  selectedDifficulty: 'default',
   analytics: null,
 
   setActiveTab: (activeTab) => set({ activeTab }),
   setWorkspaceSubTab: (workspaceSubTab) => set({ workspaceSubTab }),
   setSelectedQuestionId: (selectedQuestionId) => set({ selectedQuestionId }),
+  setPlannedQuestionCount: (count) =>
+    set({ plannedQuestionCount: Math.max(1, Math.min(30, Math.round(count) || 1)) }),
+  setSelectedDifficulty: (selectedDifficulty) => set({ selectedDifficulty }),
   setWsConnected: (wsConnected) => set({ wsConnected }),
   setConsentModalOpen: (consentModalOpen) => set({ consentModalOpen }),
   clearError: () => set({ bannerError: null, audioError: null }),
@@ -611,6 +624,8 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
                     ...q,
                     category: payload.category as QuestionItem['category'],
                     subcategory: (payload.subcategory as string | null) ?? null,
+                    difficulty:
+                      (payload.difficulty as QuestionDifficultyLevel | undefined) ?? q.difficulty,
                     confidence: Number(payload.confidence ?? q.confidence),
                     status: 'classified',
                   }

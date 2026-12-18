@@ -68,6 +68,7 @@ class QuestionClassifiedPayload(BaseModel):
     question_text: str
     category: Literal["hr", "technical", "coding", "system_design"]
     subcategory: str | None = None
+    difficulty: Literal["easy", "medium", "difficult"] = "medium"
     engine: Literal["answer", "coding", "system_design", "hr"]
     confidence: float = 0.85
     is_follow_up: bool = False

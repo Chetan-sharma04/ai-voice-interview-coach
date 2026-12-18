@@ -94,12 +94,39 @@ Respond in a crisp, authoritative, spoken-ready ChatGPT layout:
 """.strip()
 
 
+def _difficulty_guidance(difficulty: str | None) -> str:
+    level = (difficulty or "default").strip().lower()
+    if level == "easy":
+        return (
+            'Difficulty Mode: EASY. Ask clear, foundational questions verifying core concepts, '
+            'everyday workflows, and straightforward project architecture from the Resume & JD. '
+            'Set "difficulty": "easy" on EVERY generated question.'
+        )
+    if level in ("medium", "moderate"):
+        return (
+            'Difficulty Mode: MEDIUM (Moderate). Ask practical, applied engineering questions covering '
+            'integration mechanics, debugging, moderate coding/SQL design, and real production trade-offs '
+            'from the Resume & JD. Set "difficulty": "medium" on EVERY generated question.'
+        )
+    if level in ("difficult", "hard"):
+        return (
+            'Difficulty Mode: DIFFICULT. Ask rigorous Principal/Staff-level questions probing failure modes, '
+            'edge cases, tail latency, distributed consistency, concurrency, cost/security governance, and deep '
+            'architectural trade-offs from the Resume & JD. Set "difficulty": "difficult" on EVERY generated question.'
+        )
+    return (
+        'Difficulty Mode: DEFAULT (Adaptive Mix). Include a realistic mix across "easy", "medium", and "difficult" '
+        'levels matched to the Resume & JD, and set "difficulty" to "easy", "medium", or "difficult" on each question.'
+    )
+
+
 def build_interview_plan_instructions(
     *,
     session_type: str,
     role_title: str | None,
     company: str | None,
     count: int = 6,
+    difficulty: str = "default",
 ) -> str:
     target_role = role_title or "Principal AI Architect / Senior Agentic AI Engineer"
     target_company = f" at {company}" if company else ""
@@ -108,16 +135,19 @@ def build_interview_plan_instructions(
         if session_type == "mixed"
         else f"Concentrate heavily on {session_type} questions grounded in the uploaded documents"
     )
+    diff_note = _difficulty_guidance(difficulty)
     return f"""
 You are a Principal AI & Engineering Panel Interviewer preparing a personalized {count}-question interview plan for a candidate applying for {target_role}{target_company}.
 Focus distribution: {focus_note}.
+{diff_note}
 
 CRITICAL DOCUMENT-GROUNDING RULES:
 1. Carefully analyze EVERY uploaded document provided below: the Candidate Resume, Target Job Description (JD), Uploaded Project/Reference Docs, and Project Knowledge Profiles.
 2. NEVER write vague, generic textbook questions such as "Can you describe a flagship project you architected?" or "How do you ensure scalability in AI systems?".
 3. Every question MUST explicitly reference specific technologies, project names, employers, architectural patterns, metrics, or JD requirements extracted from the uploaded documents (e.g., naming Sherlook AI, FleetPulse Nexus, BeetleBot, Lastenheft Assistant, AVA Chatbot, Escorts Kubota, Siemens Gamesa, or specific tools from any newly uploaded CV/JD PDF).
 4. Map questions explicitly between what the candidate CLAIMS on their Resume/Docs and what the Target JD REQUIRES.
-5. Make every question_text conversational and crisp (1-3 sentences, ready to speak aloud by TTS—no bullet points or markdown inside question_text).
+5. Make every question_text conversational and crisp (1-2 concise sentences, ready to speak aloud by TTS—no bullet points or markdown inside question_text).
+6. Keep expected_concepts compact (3 short phrases per question) so all {count} questions are complete.
 
 Return STRICTLY valid JSON (no markdown fences) matching this schema:
 {{
@@ -129,12 +159,13 @@ Return STRICTLY valid JSON (no markdown fences) matching this schema:
       "question_text": "...",
       "category": "technical | coding | system_design | hr",
       "subcategory": "...",
+      "difficulty": "easy | medium | difficult",
       "source_basis": "Exact file, project, or JD requirement this probes (e.g., 'Resume: Sherlook AI (Azure AI Search) vs JD Hybrid RAG requirement')",
       "expected_concepts": ["key concept 1", "key concept 2", "key concept 3"]
     }}
   ]
 }}
-Generate exactly {count} high-signal, non-overlapping questions in the "questions" array.
+Generate EXACTLY {count} high-signal, non-overlapping questions in the "questions" array. Do not return fewer than {count} questions.
 """.strip()
 
 
@@ -145,15 +176,18 @@ def build_mock_question_instructions(
     company: str | None,
     focus: str | None,
     is_follow_up: bool,
+    difficulty: str = "default",
 ) -> str:
     target_role = role_title or "Principal AI Architect / Senior Agentic AI Engineer"
     target_company = f" at {company}" if company else ""
     desired_focus = focus if focus and focus != "auto" else session_type
+    diff_note = _difficulty_guidance(difficulty)
 
     if is_follow_up:
         return f"""
 You are a seasoned female Principal Engineering & AI Panel Interviewer conducting a spoken interview for a {target_role}{target_company}.
 Generate ONE incisive follow-up question probing directly into a missed concept, shallow explanation, or architectural trade-off from the candidate's previous answer.
+{diff_note}
 
 Rules:
 - Keep it conversational and natural to speak aloud (1-2 clear sentences max, no markdown formatting or bullets inside question_text).
@@ -163,6 +197,7 @@ Rules:
   "question_text" (string),
   "category" ("technical" | "coding" | "system_design" | "hr"),
   "subcategory" (string),
+  "difficulty" ("easy" | "medium" | "difficult"),
   "source_basis" (string naming exact resume/JD/doc trigger),
   "expected_concepts" (list of 3-5 short key points a strong Principal Architect answer must cover),
   "interviewer_note" (1 sentence describing what this question evaluates).
@@ -171,6 +206,7 @@ Rules:
     return f"""
 You are a seasoned female Principal Engineering & AI Panel Interviewer conducting a realistic spoken interview for a {target_role}{target_company}.
 Session focus: {desired_focus}.
+{diff_note}
 
 Generate the NEXT interview question strictly grounded in the candidate's uploaded Resume, Job Description (JD), and Project/Reference Documents:
 - NEVER ask generic questions ("describe a flagship project", "how do you design scalable AI"). ALWAYS name real technologies, companies, metrics, project names, or specific JD requirements found in the candidate's uploaded dossier.
@@ -180,6 +216,7 @@ Generate the NEXT interview question strictly grounded in the candidate's upload
   "question_text" (string),
   "category" ("technical" | "coding" | "system_design" | "hr"),
   "subcategory" (string),
+  "difficulty" ("easy" | "medium" | "difficult"),
   "source_basis" (string citing exact resume/JD/document section probed),
   "expected_concepts" (list of 3-5 short key points a strong answer must cover based on verified facts & JD),
   "interviewer_note" (1 sentence explaining what skill/JD requirement this probes).

@@ -29,7 +29,6 @@ desktop/electron/native/macos-audio-helper
 desktop/electron/native/InterviewCopilotAudioHelper.app/
 
 # Environment & Secrets
-.env
 backend/.env
 desktop/.env
 *.local

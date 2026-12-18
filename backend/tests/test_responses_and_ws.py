@@ -448,3 +448,118 @@ def test_prepare_interview_plan_reads_resume_jd_and_queues_questions(client: Tes
     assert "BeetleBot" in nxt.json()["question"]["question_text"]
     assert nxt.json()["question"]["status"] == "classified"
 
+
+def test_custom_question_count_and_difficulty_filtering(client: TestClient, monkeypatch) -> None:
+    client.put("/api/settings", json={"openai_api_key": "sk-test-1234567890abcd"})
+    plan_calls = 0
+
+    async def _fake_resp(**kwargs):
+        nonlocal plan_calls
+        instructions = str(kwargs.get("instructions", ""))
+        if "preparing a personalized" in instructions:
+            plan_calls += 1
+            if plan_calls == 1:
+                items = [
+                    {
+                        "question_text": "Walk through Sherlook AI Azure App Service flow.",
+                        "category": "technical",
+                        "difficulty": "easy",
+                        "source_basis": "Resume: Sherlook AI",
+                    },
+                    {
+                        "question_text": "Explain distributed locking failure modes in FleetPulse Nexus?",
+                        "category": "system_design",
+                        "difficulty": "difficult",
+                        "source_basis": "Resume: FleetPulse Nexus",
+                    },
+                    *[
+                        {
+                            "question_text": f"Moderate architecture question {i} on BeetleBot.",
+                            "category": "technical",
+                            "difficulty": "moderate",
+                            "source_basis": "Resume: BeetleBot",
+                        }
+                        for i in range(1, 5)
+                    ],
+                ]
+            else:
+                items = [
+                    {
+                        "question_text": f"Topup moderate question {i} on AVA Chatbot.",
+                        "category": "technical",
+                        "difficulty": "medium",
+                        "source_basis": "Portfolio: AVA Chatbot",
+                    }
+                    for i in range(1, 5)
+                ]
+            import json as _json
+
+            return (
+                _json.dumps(
+                    {
+                        "candidate_skills": ["LangGraph"],
+                        "jd_focus_areas": ["Distributed RAG"],
+                        "prep_summary": "Top-up plan generated cleanly.",
+                        "questions": items,
+                    }
+                ),
+                {"model": "gpt-4o", "input_tokens": 200, "output_tokens": 120, "total_tokens": 320, "latency_ms": 50},
+            )
+
+        return (
+            '{"question_text": "What core tables back Lastenheft Assistant workflows?", '
+            '"category": "technical", "subcategory": "foundations", "difficulty": "easy", '
+            '"source_basis": "Portfolio: Lastenheft Assistant", "expected_concepts": ["Docx extraction"], '
+            '"interviewer_note": "Easy check."}',
+            {"model": "gpt-4o", "input_tokens": 100, "output_tokens": 60, "total_tokens": 160, "latency_ms": 40},
+        )
+
+    async def _fake_tts(**_kwargs):
+        return (
+            b"ID3diff",
+            {"model": "gpt-4o-mini-tts", "voice": "coral", "char_count": 20, "estimated_cost_usd": 0.001, "latency_ms": 15},
+        )
+
+    async def _fake_embed(texts, **_kwargs):
+        return [[0.1] * 8 for _ in texts], {"model": "text-embedding-3-small", "input_tokens": 10, "total_tokens": 10, "latency_ms": 5}
+
+    monkeypatch.setattr(services.rag_store.openai_client, "create_embeddings", _fake_embed)
+    monkeypatch.setattr(services.orchestrator.openai_client, "create_response", _fake_resp)
+    monkeypatch.setattr(services.orchestrator.openai_client, "synthesize_speech", _fake_tts)
+
+    sid = client.post(
+        "/api/sessions",
+        json={"title": "Count & Difficulty Test", "audio_consent_granted": True},
+    ).json()["id"]
+
+    prep = client.post(
+        f"/api/sessions/{sid}/mock/prepare",
+        json={"count": 10, "difficulty": "default", "speak_first": True},
+    )
+    assert prep.status_code == 200
+    questions = prep.json()["questions"]
+    assert len(questions) == 10
+    assert questions[0]["difficulty"] == "easy"
+    assert questions[1]["difficulty"] == "difficult"
+    assert questions[2]["difficulty"] == "medium"
+
+    # Requesting 'difficult' pulls the queued difficult question directly without calling OpenAI
+    calls_before = plan_calls
+    diff_res = client.post(
+        f"/api/sessions/{sid}/mock/next-question",
+        json={"focus": "auto", "difficulty": "difficult", "speak": True},
+    )
+    assert diff_res.status_code == 200
+    assert diff_res.json()["question"]["difficulty"] == "difficult"
+    assert "FleetPulse Nexus" in diff_res.json()["question"]["question_text"]
+    assert plan_calls == calls_before
+
+    # No easy questions remain in queue, so requesting 'easy' synthesizes a fresh easy question
+    easy_res = client.post(
+        f"/api/sessions/{sid}/mock/next-question",
+        json={"focus": "auto", "difficulty": "easy", "speak": True},
+    )
+    assert easy_res.status_code == 200
+    assert easy_res.json()["question"]["difficulty"] == "easy"
+    assert "Lastenheft" in easy_res.json()["question"]["question_text"]
+

@@ -24,7 +24,7 @@ Unlike static flashcard apps, the AI reads your **uploaded Resume**, **Target Jo
    - Upload `.pdf` (`PyMuPDF`), `.docx` (`python-docx`), `.md`, or `.txt` files under **Knowledge Base**—or upload/paste your **Target Job Description** directly on the Dashboard when starting a session.
    - All chunks and extracted skills (`skills_detected`) are stored in **SQLite + ChromaDB**, paired with 6 editable project knowledge profiles (`Sherlook AI`, `BeetleBot`, `Lastenheft Assistant`, `FleetPulse Nexus`, `AVA Chatbot`, `Vehicle Health Maintenance`).
 2. **AI Reads Dossier & Prepares Personalized Question Plan (`/mock/prepare`):**
-   - Instead of generic textbook questions, LangGraph samples evenly across your entire **Resume + Target JD + Project/Reference Docs**, highlights `candidate_skills` and `jd_focus_areas`, prepares a sequenced 6-question interview deck (each citing exact **Source Basis** from your CV/JD), and **immediately speaks Question 1 aloud**.
+   - Instead of generic textbook questions, LangGraph samples evenly across your entire **Resume + Target JD + Project/Reference Docs**, highlights `candidate_skills` and `jd_focus_areas`, prepares a sequenced interview deck matching your requested **question count (`1–30`)** and **difficulty mode** (`Default`, `Easy`, `Medium`, or `Difficult` — labeling every question with a `Easy` / `Medium` / `Difficult` badge and exact **Source Basis** from your CV/JD), and **immediately speaks Question 1 aloud**.
 3. **Speak Your Answer (`AVAudioEngine` RAM Buffer -> `gpt-4o-mini-transcribe`):**
    - Click **Speak Answer** to talk naturally via your microphone (16 kHz mono PCM16 strictly in memory—never saved to disk), then click **Stop & Edit** to refine code/text or **Stop & Grade Answer** for instant scoring.
 4. **Real-Time `0–100%` Accuracy Scorecard & Follow-Up Probing:**
@@ -93,10 +93,10 @@ sequenceDiagram
     participant KB as Resume + JD + Profiles (ChromaDB/SQLite)
     participant OA as OpenAI API (Responses / TTS / STT)
 
-    U->>APP: Upload Resume PDF + Paste/Upload JD -> Click "Start Session"
+    U->>APP: Upload Resume PDF + Paste/Upload JD -> Set Count & Difficulty -> Click "Start Session"
     APP->>API: POST /api/sessions/{id}/mock/prepare
     API->>KB: Sample Resume, JD, Uploaded Docs & Project Profiles
-    API->>OA: Generate 6 tailored questions + prep brief (Responses API)
+    API->>OA: Generate requested count & difficulty questions + prep brief (Responses API)
     API->>OA: Synthesize Question 1 MP3 (gpt-4o-mini-tts, coral)
     API-->>APP: Prepared Question Deck + audio_b64 (in RAM)
     APP-->>U: Displays Dossier Plan + Speaks Question 1 aloud
@@ -126,8 +126,7 @@ sequenceDiagram
 
 ### 2. Configure Secrets & Knowledge Data
 ```bash
-# 1. Configure OpenAI API key locally (never committed to git)
-cp .env.example .env
+# Configure OpenAI API key locally in backend/.env (never committed to git)
 cp backend/.env.example backend/.env
 # Set OPENAI_API_KEY=sk-... in backend/.env (or add it via Settings inside the app)
 ```

@@ -659,84 +659,171 @@ class InterviewCopilotOrchestrator:
 
         return "\n\n".join(sections)
 
+    @staticmethod
+    def _normalize_difficulty(raw: Any) -> str:
+        val = str(raw or "").strip().lower()
+        if val == "easy":
+            return "easy"
+        if val in ("difficult", "hard"):
+            return "difficult"
+        return "medium"
+
+    @staticmethod
+    def _parse_json_payload(raw_json: str) -> dict[str, Any]:
+        cleaned = raw_json.strip()
+        if cleaned.startswith("```"):
+            cleaned = cleaned.strip("`").lstrip("json").strip()
+        try:
+            parsed = json.loads(cleaned)
+            return parsed if isinstance(parsed, dict) else {}
+        except json.JSONDecodeError:
+            return {}
+
+    @staticmethod
+    def _format_question_context(
+        *,
+        difficulty: str,
+        basis: str = "",
+        expected: list[str] | None = None,
+        note: str = "",
+    ) -> str:
+        parts = [f"[Difficulty: {difficulty.capitalize()}]"]
+        if basis:
+            parts.append(f"Basis: {basis}")
+        if note:
+            parts.append(note)
+        if expected:
+            parts.append("Expected key concepts: " + "; ".join(expected))
+        return "\n".join(parts)
+
     async def prepare_interview_plan(
         self,
         *,
         db: Session,
         session_obj: InterviewSession,
         count: int = 6,
+        difficulty: str = "default",
         extra_jd_text: str | None = None,
     ) -> tuple[list[Question], dict[str, Any]]:
-        """Read full Resume + JD + Uploaded Docs and prepare an entire sequenced interview plan."""
+        """Read full Resume + JD + Uploaded Docs and prepare a customized interview plan."""
+        target_count = max(1, min(30, int(count)))
+        requested_diff = (difficulty or "default").strip().lower()
+        if requested_diff == "moderate":
+            requested_diff = "medium"
+        elif requested_diff == "hard":
+            requested_diff = "difficult"
+        elif requested_diff not in ("default", "easy", "medium", "difficult"):
+            requested_diff = "default"
+
         dossier = self._gather_candidate_dossier(db, extra_jd_text=extra_jd_text)
-        instructions = build_interview_plan_instructions(
-            session_type=session_obj.session_type,
-            role_title=session_obj.role_title,
-            company=session_obj.company,
-            count=count,
-        )
         model = get_setting_str(db, "openai_responses_model", settings.openai_responses_model)
-        prompt_input = (
+        base_input = (
             f"Session Title: {session_obj.title}\n"
             f"Target Role: {session_obj.role_title or 'Principal AI Architect'}\n"
-            f"Company: {session_obj.company or 'Not specified'}\n\n"
+            f"Company: {session_obj.company or 'Not specified'}\n"
+            f"Requested Count: {target_count}\n"
+            f"Requested Difficulty Mode: {requested_diff}\n\n"
             f"{dossier}"
         )
-        raw_json, usage = await self.openai_client.create_response(
-            db=db,
-            instructions=instructions,
-            input_text=prompt_input,
-            model=model,
-            temperature=0.35,
-            max_output_tokens=1600,
-        )
-        record_model_usage(
-            db,
-            operation="interview_plan",
-            model=usage["model"],
-            session_id=session_obj.id,
-            input_tokens=usage["input_tokens"],
-            output_tokens=usage["output_tokens"],
-            total_tokens=usage["total_tokens"],
-            latency_ms=usage["latency_ms"],
-            status="ok",
-        )
 
-        cleaned = raw_json.strip()
-        if cleaned.startswith("```"):
-            cleaned = cleaned.strip("`").lstrip("json").strip()
-        try:
-            parsed = json.loads(cleaned)
-        except json.JSONDecodeError:
-            parsed = {"questions": [], "prep_summary": cleaned[:300]}
-
-        prep_brief = {
-            "candidate_skills": [str(s) for s in parsed.get("candidate_skills", []) if str(s).strip()],
-            "jd_focus_areas": [str(s) for s in parsed.get("jd_focus_areas", []) if str(s).strip()],
-            "prep_summary": str(parsed.get("prep_summary", "") or "").strip(),
+        collected_raw: list[dict[str, Any]] = []
+        seen_texts: set[str] = {
+            q.question_text.strip().lower() for q in (session_obj.questions or []) if q.question_text
+        }
+        prep_brief: dict[str, Any] = {
+            "candidate_skills": [],
+            "jd_focus_areas": [],
+            "prep_summary": "",
         }
 
-        raw_questions = parsed.get("questions") or []
+        for attempt in range(3):
+            remaining = target_count - len(collected_raw)
+            if remaining <= 0:
+                break
+            instructions = build_interview_plan_instructions(
+                session_type=session_obj.session_type,
+                role_title=session_obj.role_title,
+                company=session_obj.company,
+                count=remaining,
+                difficulty=requested_diff,
+            )
+            attempt_input = base_input
+            if collected_raw:
+                already_text = "\n".join(
+                    f"- {item.get('question_text', '')}" for item in collected_raw
+                )
+                attempt_input += (
+                    f"\n\nAlready generated questions (DO NOT repeat; generate {remaining} MORE distinct questions):\n"
+                    f"{already_text}"
+                )
+
+            raw_json, usage = await self.openai_client.create_response(
+                db=db,
+                instructions=instructions,
+                input_text=attempt_input,
+                model=model,
+                temperature=0.35,
+                max_output_tokens=min(8000, max(1800, remaining * 280)),
+            )
+            record_model_usage(
+                db,
+                operation="interview_plan" if attempt == 0 else "interview_plan_topup",
+                model=usage["model"],
+                session_id=session_obj.id,
+                input_tokens=usage["input_tokens"],
+                output_tokens=usage["output_tokens"],
+                total_tokens=usage["total_tokens"],
+                latency_ms=usage["latency_ms"],
+                status="ok",
+            )
+
+            parsed = self._parse_json_payload(raw_json)
+            if attempt == 0:
+                prep_brief = {
+                    "candidate_skills": [
+                        str(s) for s in parsed.get("candidate_skills", []) if str(s).strip()
+                    ],
+                    "jd_focus_areas": [
+                        str(s) for s in parsed.get("jd_focus_areas", []) if str(s).strip()
+                    ],
+                    "prep_summary": str(
+                        parsed.get("prep_summary", "") or ("" if parsed else raw_json.strip()[:300])
+                    ).strip(),
+                }
+
+            batch = parsed.get("questions") or []
+            added_this_round = 0
+            for item in batch:
+                if not isinstance(item, dict):
+                    continue
+                q_text = str(item.get("question_text", "")).strip()
+                norm = q_text.lower()
+                if not q_text or norm in seen_texts:
+                    continue
+                seen_texts.add(norm)
+                collected_raw.append(item)
+                added_this_round += 1
+                if len(collected_raw) >= target_count:
+                    break
+            if added_this_round == 0:
+                break
+
         created: list[Question] = []
         existing_count = len(session_obj.questions)
-        for idx, item in enumerate(raw_questions[:count]):
-            if not isinstance(item, dict):
-                continue
+        for idx, item in enumerate(collected_raw[:target_count]):
             q_text = str(item.get("question_text", "")).strip()
-            if not q_text:
-                continue
             raw_cat = str(item.get("category", "technical")).lower()
             category = (
                 raw_cat if raw_cat in ("hr", "technical", "coding", "system_design") else "technical"
             )
             subcategory = str(item.get("subcategory", "") or "dossier_prepared")
+            q_diff = (
+                requested_diff
+                if requested_diff in ("easy", "medium", "difficult")
+                else self._normalize_difficulty(item.get("difficulty"))
+            )
             basis = str(item.get("source_basis", "") or "").strip()
             expected = [str(c) for c in item.get("expected_concepts", []) if str(c).strip()]
-            ctx_parts = []
-            if basis:
-                ctx_parts.append(f"Basis: {basis}")
-            if expected:
-                ctx_parts.append("Expected key concepts: " + "; ".join(expected))
 
             q = Question(
                 session_id=session_obj.id,
@@ -745,14 +832,17 @@ class InterviewCopilotOrchestrator:
                 category=category,
                 subcategory=subcategory,
                 is_follow_up=False,
-                context_summary="\n".join(ctx_parts) if ctx_parts else None,
+                context_summary=self._format_question_context(
+                    difficulty=q_diff,
+                    basis=basis,
+                    expected=expected,
+                ),
                 confidence=0.95,
                 status="classified" if idx == 0 else "prepared",
             )
             db.add(q)
             created.append(q)
 
-        # Save brief inside analytics_json safely
         existing_analytics = dict(session_obj.analytics_json or {})
         existing_analytics["prep_brief"] = prep_brief
         session_obj.analytics_json = existing_analytics
@@ -767,9 +857,18 @@ class InterviewCopilotOrchestrator:
         db: Session,
         session_obj: InterviewSession,
         focus: str | None = None,
+        difficulty: str = "default",
         parent_question_id: str | None = None,
     ) -> tuple[Question, str]:
         """Generate a comprehensive Resume + JD + Portfolio grounded interview question."""
+        requested_diff = (difficulty or "default").strip().lower()
+        if requested_diff == "moderate":
+            requested_diff = "medium"
+        elif requested_diff == "hard":
+            requested_diff = "difficult"
+        elif requested_diff not in ("default", "easy", "medium", "difficult"):
+            requested_diff = "default"
+
         asked_rows = list(
             db.scalars(
                 select(Question)
@@ -783,6 +882,7 @@ class InterviewCopilotOrchestrator:
         parts: list[str] = [
             f"Target Role: {session_obj.role_title or 'Principal AI Architect'}",
             f"Company: {session_obj.company or 'Not specified'}",
+            f"Requested Difficulty Mode: {requested_diff}",
             f"Questions Already Asked ({len(asked_rows)}):",
         ]
         if asked_rows:
@@ -817,6 +917,7 @@ class InterviewCopilotOrchestrator:
             company=session_obj.company,
             focus=focus,
             is_follow_up=bool(parent_q),
+            difficulty=requested_diff,
         )
         model = get_setting_str(db, "openai_responses_model", settings.openai_responses_model)
         raw_json, usage = await self.openai_client.create_response(
@@ -839,17 +940,15 @@ class InterviewCopilotOrchestrator:
             status="ok",
         )
 
-        cleaned = raw_json.strip()
-        if cleaned.startswith("```"):
-            cleaned = cleaned.strip("`").lstrip("json").strip()
-        try:
-            parsed = json.loads(cleaned)
-        except json.JSONDecodeError:
+        parsed = self._parse_json_payload(raw_json)
+        if not parsed:
+            cleaned = raw_json.strip()
             parsed = {
-                "question_text": cleaned.splitlines()[0].strip()
+                "question_text": (cleaned.splitlines()[0].strip() if cleaned else "")
                 or "In Sherlook AI on Azure App Service, why did you pair Azure AI Search with PostgreSQL and how would you govern latency?",
                 "category": focus if focus in ("technical", "coding", "system_design", "hr") else "technical",
                 "subcategory": "architecture_deep_dive",
+                "difficulty": requested_diff if requested_diff != "default" else "medium",
                 "source_basis": "Candidate Resume & Portfolio",
                 "expected_concepts": [],
                 "interviewer_note": "Generated from candidate dossier.",
@@ -862,16 +961,14 @@ class InterviewCopilotOrchestrator:
         raw_cat = str(parsed.get("category", "technical")).lower()
         category = raw_cat if raw_cat in ("hr", "technical", "coding", "system_design") else "technical"
         subcategory = str(parsed.get("subcategory", "") or "mock_practice")
+        q_diff = (
+            requested_diff
+            if requested_diff in ("easy", "medium", "difficult")
+            else self._normalize_difficulty(parsed.get("difficulty"))
+        )
         basis = str(parsed.get("source_basis", "") or "").strip()
         expected = [str(c) for c in parsed.get("expected_concepts", []) if str(c).strip()]
         note = str(parsed.get("interviewer_note", "") or "")
-        ctx_parts = []
-        if basis:
-            ctx_parts.append(f"Basis: {basis}")
-        if note:
-            ctx_parts.append(note)
-        if expected:
-            ctx_parts.append("Expected key concepts: " + "; ".join(expected))
 
         question = Question(
             session_id=session_obj.id,
@@ -881,7 +978,12 @@ class InterviewCopilotOrchestrator:
             subcategory=subcategory,
             is_follow_up=bool(parent_q),
             parent_question_id=parent_q.id if parent_q else None,
-            context_summary="\n".join(ctx_parts) if ctx_parts else None,
+            context_summary=self._format_question_context(
+                difficulty=q_diff,
+                basis=basis,
+                expected=expected,
+                note=note,
+            ),
             confidence=0.92,
             status="classified",
         )

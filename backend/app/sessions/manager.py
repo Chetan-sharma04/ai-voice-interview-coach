@@ -442,6 +442,7 @@ class RuntimeServices:
         db: Session,
         session_obj: InterviewSession,
         count: int = 6,
+        difficulty: str = "default",
         job_description_text: str | None = None,
         speak_first: bool = True,
         voice: str | None = None,
@@ -462,22 +463,23 @@ class RuntimeServices:
             db=db,
             session_obj=session_obj,
             count=count,
+            difficulty=difficulty,
             extra_jd_text=jd_clean or None,
         )
         active_q = questions[0] if questions else None
-        for q in questions:
-            engine = "answer" if q.category == "technical" else q.category
+        if active_q:
+            engine = "answer" if active_q.category == "technical" else active_q.category
             await self.emit(
                 session_obj.id,
                 build_ws_event(
                     "question.detected",
                     session_obj.id,
                     QuestionDetectedPayload(
-                        question_id=q.id,
-                        question_text=q.question_text,
-                        is_follow_up=q.is_follow_up,
-                        parent_question_id=q.parent_question_id,
-                        context_summary=q.context_summary,
+                        question_id=active_q.id,
+                        question_text=active_q.question_text,
+                        is_follow_up=active_q.is_follow_up,
+                        parent_question_id=active_q.parent_question_id,
+                        context_summary=active_q.context_summary,
                     ),
                 ),
             )
@@ -487,13 +489,14 @@ class RuntimeServices:
                     "question.classified",
                     session_obj.id,
                     QuestionClassifiedPayload(
-                        question_id=q.id,
-                        question_text=q.question_text,
-                        category=q.category,  # type: ignore[arg-type]
-                        subcategory=q.subcategory,
+                        question_id=active_q.id,
+                        question_text=active_q.question_text,
+                        category=active_q.category,  # type: ignore[arg-type]
+                        subcategory=active_q.subcategory,
+                        difficulty=active_q.difficulty,  # type: ignore[arg-type]
                         engine=engine,  # type: ignore[arg-type]
-                        confidence=q.confidence,
-                        is_follow_up=q.is_follow_up,
+                        confidence=active_q.confidence,
+                        is_follow_up=active_q.is_follow_up,
                     ),
                 ),
             )
@@ -522,6 +525,7 @@ class RuntimeServices:
         db: Session,
         session_obj: InterviewSession,
         focus: str = "auto",
+        difficulty: str = "default",
         parent_question_id: str | None = None,
         question_id: str | None = None,
         regenerate: bool = False,
@@ -541,7 +545,7 @@ class RuntimeServices:
                     db.refresh(q)
                 note = q.context_summary or ""
         elif not parent_question_id and not regenerate:
-            # Advance to next prepared question matching focus (or any next prepared question)
+            # Advance to next prepared question matching requested focus & difficulty
             prepared_list = list(
                 db.scalars(
                     select(Question)
@@ -550,10 +554,12 @@ class RuntimeServices:
                 ).all()
             )
             if prepared_list:
+                pool = prepared_list
                 if focus and focus != "auto":
-                    q = next((pq for pq in prepared_list if pq.category == focus), None)
-                if q is None and focus == "auto":
-                    q = prepared_list[0]
+                    pool = [pq for pq in pool if pq.category == focus]
+                if difficulty and difficulty != "default":
+                    pool = [pq for pq in pool if pq.difficulty == difficulty]
+                q = pool[0] if pool else None
                 if q is not None:
                     q.status = "classified"
                     db.commit()
@@ -565,6 +571,7 @@ class RuntimeServices:
                 db=db,
                 session_obj=session_obj,
                 focus=focus,
+                difficulty=difficulty,
                 parent_question_id=parent_question_id,
             )
 
@@ -593,6 +600,7 @@ class RuntimeServices:
                     question_text=q.question_text,
                     category=q.category,  # type: ignore[arg-type]
                     subcategory=q.subcategory,
+                    difficulty=q.difficulty,  # type: ignore[arg-type]
                     engine=engine,  # type: ignore[arg-type]
                     confidence=q.confidence,
                     is_follow_up=q.is_follow_up,

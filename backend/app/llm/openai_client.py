@@ -51,7 +51,7 @@ def get_runtime_openai_api_key(db: Session | None = None) -> str:
     if settings.openai_api_key.strip():
         return settings.openai_api_key.strip()
 
-    for env_path in (BACKEND_DIR / ".env", REPO_ROOT / ".env"):
+    for env_path in (BACKEND_DIR / ".env",):
         if env_path.exists():
             val = dotenv_values(env_path).get("OPENAI_API_KEY")
             if isinstance(val, str) and val.strip():

@@ -8,6 +8,7 @@ import type {
   MockPrepareResponse,
   MockQuestionResponse,
   ProjectProfile,
+  QuestionDifficulty,
   QuestionItem,
   RetrievalHit,
   SessionDetail,
@@ -85,6 +86,7 @@ export const api = {
     sessionId: string,
     payload: {
       count?: number;
+      difficulty?: QuestionDifficulty;
       job_description_text?: string;
       speak_first?: boolean;
       voice?: string;
@@ -98,6 +100,7 @@ export const api = {
     sessionId: string,
     payload: {
       focus?: 'auto' | 'technical' | 'coding' | 'system_design' | 'hr';
+      difficulty?: QuestionDifficulty;
       parent_question_id?: string;
       question_id?: string;
       regenerate?: boolean;

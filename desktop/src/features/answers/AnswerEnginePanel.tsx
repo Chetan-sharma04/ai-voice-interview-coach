@@ -12,6 +12,11 @@ import { MarkdownRenderer } from '../../components/MarkdownRenderer';
 import { api } from '../../services/api';
 import { useCopilotStore } from '../../stores/useCopilotStore';
 import type { AnswerSuggestionItem, QuestionItem } from '../../types';
+import {
+  difficultyBadgeClass,
+  formatDifficultyLabel,
+  resolveQuestionDifficulty,
+} from '../../utils/questionMeta';
 
 interface AnswerPanelProps {
   question: QuestionItem | null;
@@ -63,6 +68,10 @@ export function AnswerEnginePanel({
         : null;
   const rubric = answer?.structured_json?.rubric;
 
+  const qDifficulty = resolveQuestionDifficulty(question);
+  const diffLabel = formatDifficultyLabel(qDifficulty);
+  const diffClass = difficultyBadgeClass(qDifficulty);
+
   const confClass =
     answer?.confidence === 'high'
       ? 'pill-emerald'
@@ -75,6 +84,7 @@ export function AnswerEnginePanel({
       <div className="row-between" style={{ flexWrap: 'wrap' }}>
         <div className="row" style={{ flexWrap: 'wrap' }}>
           <span className="pill pill-indigo">{question.category.replace('_', ' ').toUpperCase()}</span>
+          <span className={`pill ${diffClass}`}>{diffLabel}</span>
           {question.is_follow_up && <span className="pill pill-amber">Follow-up Probe</span>}
           {answer && answer.status === 'completed' && (
             <span className={`pill ${confClass}`}>

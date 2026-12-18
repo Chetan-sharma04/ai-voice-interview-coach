@@ -1,8 +1,9 @@
 import { Activity, Cpu, Database, Play, ShieldCheck, Upload } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../../services/api';
 import { useCopilotStore } from '../../stores/useCopilotStore';
 import type { SessionType } from '../../types';
+import { DIFFICULTY_OPTIONS } from '../../utils/questionMeta';
 
 export function DashboardView() {
   const health = useCopilotStore((s) => s.health);
@@ -17,16 +18,25 @@ export function DashboardView() {
   const openSession = useCopilotStore((s) => s.openSession);
   const refreshKnowledge = useCopilotStore((s) => s.refreshKnowledge);
   const setActiveTab = useCopilotStore((s) => s.setActiveTab);
+  const plannedQuestionCount = useCopilotStore((s) => s.plannedQuestionCount);
+  const setPlannedQuestionCount = useCopilotStore((s) => s.setPlannedQuestionCount);
+  const selectedDifficulty = useCopilotStore((s) => s.selectedDifficulty);
+  const setSelectedDifficulty = useCopilotStore((s) => s.setSelectedDifficulty);
 
   const [title, setTitle] = useState('Principal AI Architect Interview Practice');
   const [roleTitle, setRoleTitle] = useState('Principal AI Architect');
   const [company, setCompany] = useState('');
   const [sessionType, setSessionType] = useState<SessionType>('mixed');
+  const [countDraft, setCountDraft] = useState(String(plannedQuestionCount));
   const [jdText, setJdText] = useState('');
   const [autoPrepare, setAutoPrepare] = useState(true);
   const [consent, setConsent] = useState(true);
   const [busy, setBusy] = useState(false);
   const [prepStatus, setPrepStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCountDraft(String(plannedQuestionCount));
+  }, [plannedQuestionCount]);
 
   const jdCount = documents.filter((d) => d.doc_category === 'job_description').length;
   const resumeCount = documents.filter((d) => d.doc_category === 'resume').length;
@@ -65,7 +75,8 @@ export function DashboardView() {
       if (autoPrepare && settings?.openai_configured) {
         try {
           await prepareMockInterview({
-            count: 6,
+            count: plannedQuestionCount,
+            difficulty: selectedDifficulty,
             job_description_text: jdText.trim() || undefined,
             speak_first: settings.auto_speak_questions ?? true,
             voice: settings.openai_tts_voice || 'coral',
@@ -185,20 +196,59 @@ export function DashboardView() {
             </div>
           </div>
 
+          <div className="grid-2">
+            <div>
+              <label className="label" htmlFor="dash-type">Session Focus</label>
+              <select
+                id="dash-type"
+                className="select"
+                value={sessionType}
+                onChange={(e) => setSessionType(e.target.value as SessionType)}
+              >
+                <option value="mixed">Mixed (Resume + JD + Architecture + Coding + HR)</option>
+                <option value="technical">Technical Architecture &amp; AI/RAG</option>
+                <option value="coding">Coding (Python, SQL, Algorithms, Debugging)</option>
+                <option value="system_design">System Design &amp; Mermaid Blueprints</option>
+                <option value="hr">Behavioral / HR (STAR)</option>
+              </select>
+            </div>
+            <div>
+              <label className="label" htmlFor="dash-qcount">Number of Questions (1–30)</label>
+              <input
+                id="dash-qcount"
+                type="number"
+                min={1}
+                max={30}
+                className="input"
+                value={countDraft}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setCountDraft(raw);
+                  const parsed = Number.parseInt(raw, 10);
+                  if (Number.isFinite(parsed) && parsed >= 1) {
+                    setPlannedQuestionCount(parsed);
+                  }
+                }}
+                onBlur={() => setCountDraft(String(plannedQuestionCount))}
+              />
+            </div>
+          </div>
+
           <div>
-            <label className="label" htmlFor="dash-type">Session Focus</label>
-            <select
-              id="dash-type"
-              className="select"
-              value={sessionType}
-              onChange={(e) => setSessionType(e.target.value as SessionType)}
-            >
-              <option value="mixed">Mixed (Resume + JD + Architecture + Coding + HR)</option>
-              <option value="technical">Technical Architecture &amp; AI/RAG</option>
-              <option value="coding">Coding (Python, SQL, Algorithms, Debugging)</option>
-              <option value="system_design">System Design &amp; Mermaid Blueprints</option>
-              <option value="hr">Behavioral / HR (STAR)</option>
-            </select>
+            <span className="label" style={{ display: 'block' }}>Question Difficulty</span>
+            <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+              {DIFFICULTY_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`btn btn-sm ${selectedDifficulty === opt.value ? 'btn-primary' : ''}`}
+                  title={opt.title}
+                  onClick={() => setSelectedDifficulty(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div>
@@ -248,7 +298,9 @@ export function DashboardView() {
               onChange={(e) => setAutoPrepare(e.target.checked)}
             />
             <span className="muted">
-              Automatically analyze uploaded Resume, JD &amp; Portfolio docs to prepare 6 tailored questions and speak Question 1 aloud.
+              Automatically analyze uploaded Resume, JD &amp; Portfolio docs to prepare{' '}
+              {plannedQuestionCount} tailored {selectedDifficulty === 'default' ? 'mixed-difficulty' : selectedDifficulty}{' '}
+              questions and speak Question 1 aloud.
             </span>
           </label>
 

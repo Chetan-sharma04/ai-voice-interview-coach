@@ -17,6 +17,13 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../services/api';
 import { useCopilotStore } from '../../stores/useCopilotStore';
+import type { QuestionDifficulty } from '../../types';
+import {
+  DIFFICULTY_OPTIONS,
+  difficultyBadgeClass,
+  formatDifficultyLabel,
+  resolveQuestionDifficulty,
+} from '../../utils/questionMeta';
 import { AnswerEnginePanel } from '../answers/AnswerEnginePanel';
 
 export function InterviewWorkspace() {
@@ -61,13 +68,22 @@ export function InterviewWorkspace() {
   const runAnalytics = useCopilotStore((s) => s.runAnalytics);
   const refreshSettingsAndUsage = useCopilotStore((s) => s.refreshSettingsAndUsage);
   const setActiveTab = useCopilotStore((s) => s.setActiveTab);
+  const plannedQuestionCount = useCopilotStore((s) => s.plannedQuestionCount);
+  const setPlannedQuestionCount = useCopilotStore((s) => s.setPlannedQuestionCount);
+  const selectedDifficulty = useCopilotStore((s) => s.selectedDifficulty);
+  const setSelectedDifficulty = useCopilotStore((s) => s.setSelectedDifficulty);
 
   const [focusMode, setFocusMode] = useState<'auto' | 'technical' | 'coding' | 'system_design' | 'hr'>(
     'auto'
   );
+  const [countDraft, setCountDraft] = useState(String(plannedQuestionCount));
   const [showNotes, setShowNotes] = useState(false);
   const [noteInput, setNoteInput] = useState('');
   const [sending, setSending] = useState(false);
+
+  useEffect(() => {
+    setCountDraft(String(plannedQuestionCount));
+  }, [plannedQuestionCount]);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
@@ -258,14 +274,15 @@ export function InterviewWorkspace() {
     clearPendingAutoPlay();
   }, [pendingAutoPlayQuestionId, aiVoiceAudioB64, autoSpeakEnabled]);
 
-  const handlePreparePlanFromDocs = async () => {
+  const handlePreparePlanFromDocs = async (overrideDifficulty?: QuestionDifficulty) => {
     if (activeSession.status !== 'active') {
       await resumeActiveSession();
     }
     clearError();
     stopVoicePlayback();
     await prepareMockInterview({
-      count: 6,
+      count: plannedQuestionCount,
+      difficulty: overrideDifficulty ?? selectedDifficulty,
       speak_first: autoSpeakEnabled,
       voice: voiceName,
     });
@@ -274,7 +291,8 @@ export function InterviewWorkspace() {
   const handleNextQuestion = async (
     parentQuestionId?: string,
     targetQuestionId?: string,
-    regenerate = false
+    regenerate = false,
+    overrideDifficulty?: QuestionDifficulty
   ) => {
     if (activeSession.status !== 'active') {
       await resumeActiveSession();
@@ -283,6 +301,7 @@ export function InterviewWorkspace() {
     stopVoicePlayback();
     const res = await nextMockQuestion({
       focus: focusMode,
+      difficulty: overrideDifficulty ?? selectedDifficulty,
       parent_question_id: parentQuestionId,
       question_id: targetQuestionId,
       regenerate,
@@ -291,6 +310,13 @@ export function InterviewWorkspace() {
     });
     if (res.audio_b64 && autoSpeakEnabled) {
       playAudioBase64(res.question.id, res.audio_b64);
+    }
+  };
+
+  const handleSelectDifficulty = async (difficulty: QuestionDifficulty) => {
+    setSelectedDifficulty(difficulty);
+    if (!generatingQuestion && questions.length > 0) {
+      await handleNextQuestion(undefined, undefined, false, difficulty);
     }
   };
 
@@ -446,16 +472,53 @@ export function InterviewWorkspace() {
             <option value="hr">Behavioral (STAR)</option>
           </select>
 
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={generatingQuestion}
-            onClick={() => void handlePreparePlanFromDocs()}
-            title="Analyze Resume, JD & Uploaded Docs and prepare 6 specific questions"
-          >
-            <BookOpen size={12} />
-            Prepare Plan (6 Qs)
-          </button>
+          <div className="row" style={{ gap: 4 }}>
+            <input
+              type="number"
+              min={1}
+              max={30}
+              aria-label="Number of questions"
+              className="input"
+              style={{ width: 52, padding: '3px 6px', fontSize: 11.5, textAlign: 'center' }}
+              value={countDraft}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setCountDraft(raw);
+                const parsed = Number.parseInt(raw, 10);
+                if (Number.isFinite(parsed) && parsed >= 1) {
+                  setPlannedQuestionCount(parsed);
+                }
+              }}
+              onBlur={() => setCountDraft(String(plannedQuestionCount))}
+              title="Number of questions to prepare (1–30)"
+            />
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={generatingQuestion}
+              onClick={() => void handlePreparePlanFromDocs()}
+              title={`Analyze Resume, JD & Uploaded Docs and prepare ${plannedQuestionCount} ${selectedDifficulty} question(s)`}
+            >
+              <BookOpen size={12} />
+              Prepare Plan ({plannedQuestionCount} Qs)
+            </button>
+          </div>
+
+          <div className="row" style={{ gap: 3 }} role="group" aria-label="Question difficulty">
+            {DIFFICULTY_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                className={`btn btn-sm ${selectedDifficulty === opt.value ? 'btn-primary' : ''}`}
+                style={{ padding: '4px 8px', fontSize: 11 }}
+                disabled={generatingQuestion}
+                title={opt.title}
+                onClick={() => void handleSelectDifficulty(opt.value)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
 
           <button
             type="button"
@@ -575,6 +638,8 @@ export function InterviewWorkspace() {
                       : q.status === 'answered'
                         ? 'pill-emerald'
                         : '';
+                  const qDiff = resolveQuestionDifficulty(q);
+                  const diffLabel = formatDifficultyLabel(qDiff);
                   return (
                     <button
                       key={q.id}
@@ -582,9 +647,9 @@ export function InterviewWorkspace() {
                       className={`btn btn-sm ${statusTone}`}
                       style={{ padding: '3px 8px', fontSize: 11 }}
                       onClick={() => void handleNextQuestion(undefined, q.id)}
-                      title={q.question_text}
+                      title={`${diffLabel}: ${q.question_text}`}
                     >
-                      Q{idx + 1} · {q.category === 'system_design' ? 'SD' : q.category.toUpperCase()}
+                      Q{idx + 1} · {q.category === 'system_design' ? 'SD' : q.category.toUpperCase()} · {diffLabel}
                       {q.status === 'prepared' ? ' (Queued)' : q.status === 'answered' ? ' ✓' : ''}
                     </button>
                   );
@@ -605,6 +670,11 @@ export function InterviewWorkspace() {
                     <span className="pill pill-cyan">AI Interviewer ({voiceName})</span>
                     <span className="pill pill-indigo">
                       {activeQuestion.category.replace('_', ' ').toUpperCase()}
+                    </span>
+                    <span
+                      className={`pill ${difficultyBadgeClass(resolveQuestionDifficulty(activeQuestion))}`}
+                    >
+                      {formatDifficultyLabel(resolveQuestionDifficulty(activeQuestion))}
                     </span>
                     {activeQuestion.is_follow_up && <span className="pill pill-amber">Follow-up</span>}
                   </div>
@@ -631,7 +701,9 @@ export function InterviewWorkspace() {
                 </div>
                 {activeQuestion.context_summary && (
                   <div className="muted" style={{ fontSize: 11.5 }}>
-                    {activeQuestion.context_summary}
+                    {activeQuestion.context_summary
+                      .replace(/\[Difficulty:\s*[^\]]+\]\s*/i, '')
+                      .trim()}
                   </div>
                 )}
               </div>
@@ -639,9 +711,11 @@ export function InterviewWorkspace() {
               <div className="card stack-sm" style={{ padding: 14 }}>
                 <strong>No Interview Plan Generated Yet</strong>
                 <div className="muted">
-                  Click <strong>Prepare Plan (6 Qs)</strong> to have the AI read your uploaded Resume,
-                  Job Description, and {documents.length} Document(s) / {profiles.length} Profiles and
-                  prepare personalized technical, system design, coding, and HR questions—then ask Question 1 aloud.
+                  Set your question count ({plannedQuestionCount}) and difficulty (Default, Easy,
+                  Medium, or Difficult) above, then click{' '}
+                  <strong>Prepare Plan ({plannedQuestionCount} Qs)</strong> — the AI will analyze
+                  your Resume, Job Description, and {documents.length} Document(s) / {profiles.length}{' '}
+                  Profiles and ask Question 1 aloud.
                 </div>
                 <div className="row" style={{ flexWrap: 'wrap' }}>
                   <button
@@ -712,7 +786,7 @@ export function InterviewWorkspace() {
                     ? 'Transcribing your spoken answer...'
                     : activeQuestion
                       ? 'Click Speak Answer (Mic), or type/edit your answer to grade accuracy...'
-                      : 'Click "Start & Ask First Question" above, or type a custom question to practice...'
+                      : 'Click "Prepare Plan" or "Next Mock Question" above, or type a custom question to practice...'
               }
               value={composerDraft}
               onChange={(e) => setComposerDraft(e.target.value)}
