@@ -226,8 +226,19 @@ export interface KnowledgeDocument {
   chunk_count: number;
   index_status: string;
   error_message?: string | null;
+  extracted_projects_count?: number;
+  extracted_project_names?: string[];
+  project_extraction_status?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface ProjectExtractionResponse {
+  document_id: string;
+  status: string;
+  extracted_projects_count: number;
+  extracted_project_names: string[];
+  profiles: ProjectProfile[];
 }
 
 export interface RetrievalHit {

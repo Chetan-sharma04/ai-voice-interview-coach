@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,18 +12,28 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.agents.prompts import build_project_extraction_instructions
 from app.config import settings
 from app.core.security import safe_resolve_within
 from app.knowledge.chunker import chunk_pages
 from app.knowledge.extractors import ExtractedPage, extract_document
+from app.llm.openai_client import OpenAINotConfiguredError, get_setting_str, record_model_usage
 from app.models.entities import KnowledgeChunk, KnowledgeDocument, ProjectProfile
 from app.rag.chroma_store import ChromaKnowledgeStore
 from app.schemas.knowledge import ProjectProfileCreateUpdate, RetrievalHit
+
+logger = logging.getLogger("interview_copilot.knowledge")
 
 
 def _slugify(value: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
     return slug or "project-profile"
+
+
+def _clean_str_list(values: Any) -> list[str]:
+    if not isinstance(values, list):
+        return []
+    return [str(v).strip() for v in values if str(v).strip()]
 
 
 def profile_to_indexable_text(profile: ProjectProfile) -> str:
@@ -282,6 +294,155 @@ class KnowledgeService:
         self.store.delete_by_ids([f"profile:{prof.slug}"])
         db.delete(prof)
         db.commit()
+
+    async def extract_projects_from_text(
+        self,
+        *,
+        db: Session,
+        document_title: str,
+        document_text: str,
+    ) -> tuple[list[ProjectProfile], str]:
+        """Use OpenAI to identify grounded project profiles directly from uploaded resume/doc text."""
+        trimmed = document_text.strip()[:14000]
+        if not trimmed:
+            return [], "empty"
+
+        model = get_setting_str(db, "openai_fast_model", settings.openai_fast_model)
+        try:
+            raw_json, usage = await self.store.openai_client.create_response(
+                db=db,
+                instructions=build_project_extraction_instructions(),
+                input_text=f"Document Title: {document_title}\n\n{trimmed}",
+                model=model,
+                temperature=0.1,
+                max_output_tokens=2200,
+            )
+            record_model_usage(
+                db,
+                operation="project_extraction",
+                model=usage["model"],
+                input_tokens=usage.get("input_tokens", 0),
+                output_tokens=usage.get("output_tokens", 0),
+                total_tokens=usage.get("total_tokens", 0),
+                latency_ms=usage.get("latency_ms", 0),
+                status="ok",
+            )
+        except OpenAINotConfiguredError:
+            return [], "skipped_no_openai"
+        except Exception as exc:
+            logger.warning("Project extraction skipped due to error: %s", exc)
+            return [], "error"
+
+        cleaned = raw_json.strip()
+        if cleaned.startswith("```"):
+            cleaned = cleaned.strip("`").lstrip("json").strip()
+        try:
+            parsed = json.loads(cleaned)
+        except json.JSONDecodeError:
+            logger.warning("Project extraction returned invalid JSON.")
+            return [], "error"
+
+        raw_projects = parsed.get("projects") if isinstance(parsed, dict) else None
+        if not isinstance(raw_projects, list) or not raw_projects:
+            return [], "none_found"
+
+        saved: list[ProjectProfile] = []
+        seen_slugs: set[str] = set()
+        for item in raw_projects[:10]:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name", "") or "").strip()
+            if not name:
+                continue
+            slug = _slugify(name)
+            if slug in seen_slugs:
+                continue
+            seen_slugs.add(slug)
+
+            domain = str(item.get("domain", "") or "Software & AI Engineering").strip()[:255]
+            cloud = str(item.get("cloud_platform", "") or "Not specified").strip()[:128]
+            problem = str(
+                item.get("business_problem", "")
+                or f"Project {name} extracted from {document_title}."
+            ).strip()
+            implemented = _clean_str_list(item.get("implemented_architecture"))
+            proposed = _clean_str_list(item.get("proposed_architecture"))
+            workflow = _clean_str_list(item.get("main_workflow"))
+            focus = _clean_str_list(item.get("interview_focus"))
+            notes = str(
+                item.get("source_accuracy_notes", "")
+                or f"Auto-extracted from uploaded document '{document_title}'. Cite only verified resume facts."
+            ).strip()
+
+            existing = db.scalar(select(ProjectProfile).where(ProjectProfile.slug == slug))
+            if existing:
+                existing.name = name[:255]
+                existing.domain = domain
+                existing.cloud_platform = cloud
+                existing.business_problem = problem
+                existing.implemented_architecture_json = implemented
+                existing.proposed_architecture_json = proposed
+                existing.main_workflow_json = workflow
+                existing.interview_focus_json = focus
+                existing.source_accuracy_notes = notes
+                existing.is_seeded = False
+                prof = existing
+            else:
+                prof = ProjectProfile(
+                    slug=slug,
+                    name=name[:255],
+                    domain=domain,
+                    cloud_platform=cloud,
+                    business_problem=problem,
+                    implemented_architecture_json=implemented,
+                    proposed_architecture_json=proposed,
+                    main_workflow_json=workflow,
+                    interview_focus_json=focus,
+                    source_accuracy_notes=notes,
+                    is_seeded=False,
+                )
+                db.add(prof)
+            db.commit()
+            db.refresh(prof)
+            await self.index_profile(db, prof)
+            saved.append(prof)
+
+        return saved, ("extracted" if saved else "none_found")
+
+    async def extract_projects_from_document(
+        self, db: Session, document_id: str
+    ) -> tuple[list[ProjectProfile], str]:
+        """Extract and index ProjectProfiles from an already ingested KnowledgeDocument."""
+        doc = db.get(KnowledgeDocument, document_id)
+        if not doc:
+            raise KeyError("Document not found")
+
+        doc_text = ""
+        path = Path(doc.file_path)
+        if path.exists():
+            doc_text = extract_document(path, doc_category=doc.doc_category).full_text
+        else:
+            chunks = list(
+                db.scalars(
+                    select(KnowledgeChunk)
+                    .where(KnowledgeChunk.document_id == doc.id)
+                    .order_by(KnowledgeChunk.chunk_index.asc())
+                ).all()
+            )
+            doc_text = "\n\n".join(c.content for c in chunks if c.content)
+
+        profiles, extraction_status = await self.extract_projects_from_text(
+            db=db,
+            document_title=doc.title or doc.filename,
+            document_text=doc_text,
+        )
+        if profiles:
+            meta = dict(doc.extracted_metadata_json or {})
+            meta["projects_extracted"] = [p.name for p in profiles]
+            doc.extracted_metadata_json = meta
+            db.commit()
+            db.refresh(doc)
+        return profiles, extraction_status
 
     async def search(
         self, db: Session, query: str, top_k: int = 5, doc_category: str | None = None

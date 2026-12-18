@@ -27,7 +27,8 @@ WebSocket URL: `ws://127.0.0.1:8765/ws/sessions/{session_id}`
 - `POST /api/sessions/{session_id}/analyze`, `GET /api/sessions/{session_id}/analytics`.
 
 ### Knowledge Base & Project Profiles
-- `POST /api/knowledge/upload` — Multipart upload (`.pdf`, `.docx`, `.md`, `.txt`) with `doc_category` (`resume`, `job_description`, `project`, `general`).
+- `POST /api/knowledge/upload` — Multipart upload (`.pdf`, `.docx`, `.md`, `.txt`) with `doc_category` (`resume`, `job_description`, `project`, `general`). Automatically extracts Project Knowledge profiles via OpenAI when `doc_category` is `resume` or `project` (skipped gracefully if key unset).
+- `POST /api/knowledge/documents/{document_id}/extract-projects` — Extract and index grounded Project Knowledge profiles on demand from an uploaded resume or project document.
 - `GET /api/knowledge/documents` — List uploaded documents & extracted metadata.
 - `POST /api/knowledge/documents/{document_id}/reindex` — Re-extract, re-chunk, and re-embed document.
 - `DELETE /api/knowledge/documents/{document_id}` — Delete document, chunks, Chroma vectors, and local uploaded copy.

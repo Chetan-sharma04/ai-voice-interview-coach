@@ -93,10 +93,10 @@ export function SettingsView() {
   };
 
   const handlePurge = async () => {
-    await api.purgeLocalData(false, false);
+    await api.purgeLocalData(true, false);
     setConfirmPurge(false);
     await Promise.all([refreshSessions(), refreshKnowledge(), refreshSettingsAndUsage()]);
-    setFeedback('All local sessions, transcripts, uploaded documents, vectors, and usage logs deleted.');
+    setFeedback('All local sessions, transcripts, uploaded documents, extracted projects, vectors, and usage logs deleted.');
   };
 
   const micDevices = audioDevices.filter((d) => d.kind === 'microphone');
@@ -368,7 +368,7 @@ export function SettingsView() {
             <div className="pill">Notes: {dbStats.notes}</div>
             <div className="pill">Documents: {dbStats.documents}</div>
             <div className="pill">Chunks: {dbStats.chunks}</div>
-            <div className="pill">Profiles: {dbStats.project_profiles}</div>
+            <div className="pill">Projects: {dbStats.project_profiles}</div>
           </div>
         )}
 

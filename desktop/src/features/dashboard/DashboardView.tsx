@@ -23,8 +23,8 @@ export function DashboardView() {
   const selectedDifficulty = useCopilotStore((s) => s.selectedDifficulty);
   const setSelectedDifficulty = useCopilotStore((s) => s.setSelectedDifficulty);
 
-  const [title, setTitle] = useState('Principal AI Architect Interview Practice');
-  const [roleTitle, setRoleTitle] = useState('Principal AI Architect');
+  const [title, setTitle] = useState('AI & Engineering Mock Interview');
+  const [roleTitle, setRoleTitle] = useState('Senior Software / AI Engineer');
   const [company, setCompany] = useState('');
   const [sessionType, setSessionType] = useState<SessionType>('mixed');
   const [countDraft, setCountDraft] = useState(String(plannedQuestionCount));
@@ -50,7 +50,13 @@ export function DashboardView() {
     try {
       const doc = await api.uploadDocument(file, category, file.name);
       await refreshKnowledge();
-      setPrepStatus(`Indexed ${category === 'resume' ? 'Resume' : 'Job Description'}: ${doc.filename} (${doc.chunk_count} chunks)`);
+      const projNote =
+        doc.extracted_projects_count && doc.extracted_projects_count > 0
+          ? ` · Auto-extracted ${doc.extracted_projects_count} project(s): ${doc.extracted_project_names?.join(', ')}`
+          : '';
+      setPrepStatus(
+        `Indexed ${category === 'resume' ? 'Resume' : 'Job Description'}: ${doc.filename} (${doc.chunk_count} chunks)${projNote}`
+      );
     } catch (err) {
       setPrepStatus(`Upload error: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -141,7 +147,7 @@ export function DashboardView() {
             <Database size={15} color="var(--accent-emerald)" />
           </div>
           <strong style={{ fontSize: 16 }}>
-            {documents.length} Docs · {profiles.length} Profiles
+            {documents.length} Docs · {profiles.length} Projects
           </strong>
           <span className="muted">
             Resume: {resumeCount} · JD: {jdCount} ·{' '}
@@ -189,7 +195,7 @@ export function DashboardView() {
               <input
                 id="dash-company"
                 className="input"
-                placeholder="e.g. Volkswagen Digital / SAP"
+                placeholder="e.g. Acme Corp / Target Company"
                 value={company}
                 onChange={(e) => setCompany(e.target.value)}
               />

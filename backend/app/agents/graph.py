@@ -719,7 +719,7 @@ class InterviewCopilotOrchestrator:
         model = get_setting_str(db, "openai_responses_model", settings.openai_responses_model)
         base_input = (
             f"Session Title: {session_obj.title}\n"
-            f"Target Role: {session_obj.role_title or 'Principal AI Architect'}\n"
+            f"Target Role: {session_obj.role_title or 'Senior Software / AI Engineer'}\n"
             f"Company: {session_obj.company or 'Not specified'}\n"
             f"Requested Count: {target_count}\n"
             f"Requested Difficulty Mode: {requested_diff}\n\n"
@@ -880,7 +880,7 @@ class InterviewCopilotOrchestrator:
         dossier = self._gather_candidate_dossier(db)
 
         parts: list[str] = [
-            f"Target Role: {session_obj.role_title or 'Principal AI Architect'}",
+            f"Target Role: {session_obj.role_title or 'Senior Software / AI Engineer'}",
             f"Company: {session_obj.company or 'Not specified'}",
             f"Requested Difficulty Mode: {requested_diff}",
             f"Questions Already Asked ({len(asked_rows)}):",
@@ -945,7 +945,7 @@ class InterviewCopilotOrchestrator:
             cleaned = raw_json.strip()
             parsed = {
                 "question_text": (cleaned.splitlines()[0].strip() if cleaned else "")
-                or "In Sherlook AI on Azure App Service, why did you pair Azure AI Search with PostgreSQL and how would you govern latency?",
+                or "Walk through the architecture and key reliability trade-offs of a core project on your resume.",
                 "category": focus if focus in ("technical", "coding", "system_design", "hr") else "technical",
                 "subcategory": "architecture_deep_dive",
                 "difficulty": requested_diff if requested_diff != "default" else "medium",
@@ -956,7 +956,7 @@ class InterviewCopilotOrchestrator:
 
         q_text = str(parsed.get("question_text", "")).strip()
         if not q_text:
-            q_text = "In FleetPulse Nexus, why do you separate Amazon SageMaker RUL scoring from LangGraph agent orchestration?"
+            q_text = "Describe the end-to-end architecture and failure handling of a production system you built on your resume."
 
         raw_cat = str(parsed.get("category", "technical")).lower()
         category = raw_cat if raw_cat in ("hr", "technical", "coding", "system_design") else "technical"

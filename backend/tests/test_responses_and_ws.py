@@ -413,6 +413,18 @@ def test_prepare_interview_plan_reads_resume_jd_and_queues_questions(client: Tes
     monkeypatch.setattr(services.orchestrator.openai_client, "create_response", _fake_plan_resp)
     monkeypatch.setattr(services.orchestrator.openai_client, "synthesize_speech", _fake_tts)
 
+    # Add a user project profile first to verify prompt grounding reads dynamic user projects
+    client.post(
+        "/api/knowledge/profiles",
+        json={
+            "name": "Sherlook AI",
+            "domain": "Procurement Intelligence",
+            "cloud_platform": "Azure",
+            "business_problem": "Supplier comparison and rate benchmarking.",
+            "implemented_architecture_json": ["FastAPI", "Azure AI Search", "Azure PostgreSQL"],
+        },
+    )
+
     sid = client.post(
         "/api/sessions",
         json={"title": "Dossier Plan Test", "role_title": "Principal AI Architect", "audio_consent_granted": True},

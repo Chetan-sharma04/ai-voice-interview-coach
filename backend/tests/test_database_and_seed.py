@@ -1,10 +1,8 @@
-"""Tests for SQLite migrations, UUID keys, timestamps, and 6 seeded project profiles."""
+"""Tests for SQLite migrations, UUID keys, timestamps, and clean zero-personal-data defaults."""
 
 from __future__ import annotations
 
-import uuid
-
-from app.models.entities import ProjectProfile
+from app.models.entities import AppSetting, ProjectProfile
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
@@ -27,22 +25,16 @@ def test_all_ten_tables_and_migrations(isolated_env: Session) -> None:
     assert expected.issubset(tables)
 
 
-def test_seeded_six_project_profiles_grounded_and_separated(isolated_env: Session) -> None:
+def test_clean_initial_database_has_no_seeded_personal_projects(isolated_env: Session) -> None:
+    # Public repo must NOT pre-populate anyone's private project profiles
     profiles = isolated_env.query(ProjectProfile).all()
-    names = {p.name for p in profiles}
-    assert names == {
-        "Sherlook AI",
-        "BeetleBot",
-        "Lastenheft Assistant",
-        "FleetPulse Nexus",
-        "AVA Chatbot",
-        "Vehicle Health Maintenance",
-    }
-    for prof in profiles:
-        # UUID validation
-        parsed_uuid = uuid.UUID(prof.id)
-        assert str(parsed_uuid) == prof.id
-        assert prof.created_at is not None
-        assert len(prof.implemented_architecture_json) > 0
-        assert len(prof.proposed_architecture_json) > 0
-        assert prof.source_accuracy_notes
+    assert profiles == []
+
+    # Default app settings are still seeded cleanly
+    setting_keys = {s.key for s in isolated_env.query(AppSetting).all()}
+    assert {
+        "openai_responses_model",
+        "openai_fast_model",
+        "openai_tts_voice",
+        "auto_speak_questions",
+    }.issubset(setting_keys)

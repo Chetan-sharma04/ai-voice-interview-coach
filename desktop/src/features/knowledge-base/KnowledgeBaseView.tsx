@@ -1,4 +1,4 @@
-import { BookOpen, Edit3, Plus, RefreshCw, Search, Trash2, Upload } from 'lucide-react';
+import { BookOpen, Edit3, Plus, RefreshCw, Search, Sparkles, Trash2, Upload } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../../services/api';
 import { useCopilotStore } from '../../stores/useCopilotStore';
@@ -11,6 +11,7 @@ export function KnowledgeBaseView() {
 
   const [docCategory, setDocCategory] = useState<'resume' | 'job_description' | 'project' | 'general'>('resume');
   const [uploading, setUploading] = useState(false);
+  const [extractingDocId, setExtractingDocId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchHits, setSearchHits] = useState<RetrievalHit[]>([]);
@@ -37,12 +38,44 @@ export function KnowledgeBaseView() {
     try {
       const doc = await api.uploadDocument(file, docCategory, file.name);
       await refreshKnowledge();
-      setStatusMsg(`Indexed '${doc.filename}' (${doc.chunk_count} chunks · ${doc.index_status}).`);
+      if (doc.extracted_projects_count && doc.extracted_projects_count > 0) {
+        setStatusMsg(
+          `Indexed '${doc.filename}' (${doc.chunk_count} chunks) and auto-extracted ${doc.extracted_projects_count} project(s) into Project Knowledge: ${(doc.extracted_project_names || []).join(', ')}.`
+        );
+      } else if (doc.project_extraction_status === 'skipped_no_openai') {
+        setStatusMsg(
+          `Indexed '${doc.filename}' (${doc.chunk_count} chunks). Configure your OpenAI API key in Settings, then click Extract Projects to auto-populate Project Knowledge.`
+        );
+      } else {
+        setStatusMsg(`Indexed '${doc.filename}' (${doc.chunk_count} chunks · ${doc.index_status}).`);
+      }
     } catch (err) {
       setStatusMsg(`Upload error: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setUploading(false);
       e.target.value = '';
+    }
+  };
+
+  const handleExtractProjects = async (documentId: string, label: string) => {
+    setExtractingDocId(documentId);
+    setStatusMsg(null);
+    try {
+      const res = await api.extractProjects(documentId);
+      await refreshKnowledge();
+      if (res.extracted_projects_count > 0) {
+        setStatusMsg(
+          `Extracted ${res.extracted_projects_count} project(s) from '${label}': ${res.extracted_project_names.join(', ')}.`
+        );
+      } else if (res.status === 'skipped_no_openai') {
+        setStatusMsg('Configure your OpenAI API Key in Settings first to extract projects from your Resume.');
+      } else {
+        setStatusMsg(`No separate project blocks detected in '${label}'. You can add projects manually via + Add Project.`);
+      }
+    } catch (err) {
+      setStatusMsg(`Extraction error: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setExtractingDocId(null);
     }
   };
 
@@ -107,10 +140,10 @@ export function KnowledgeBaseView() {
 
     if (editingProfile) {
       await api.updateProfile(editingProfile.id, payload);
-      setStatusMsg(`Updated profile '${payload.name}'.`);
+      setStatusMsg(`Updated project '${payload.name}' in Knowledge Base.`);
     } else {
       await api.createProfile(payload);
-      setStatusMsg(`Created profile '${payload.name}'.`);
+      setStatusMsg(`Added project '${payload.name}' to Knowledge Base and indexed it for AI interviews.`);
     }
     setEditingProfile(null);
     setCreatingNew(false);
@@ -199,6 +232,19 @@ export function KnowledgeBaseView() {
                         <span className="pill pill-emerald">{d.chunk_count} chunks</span>
                       </div>
                       <div className="row">
+                        {(d.doc_category === 'resume' || d.doc_category === 'project') && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            style={{ padding: '2px 7px', fontSize: 10.5 }}
+                            disabled={extractingDocId === d.id}
+                            title="Use AI to extract projects from this document into Project Knowledge"
+                            onClick={() => void handleExtractProjects(d.id, d.title)}
+                          >
+                            <Sparkles size={11} />
+                            {extractingDocId === d.id ? 'Extracting...' : 'Extract Projects'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="icon-btn"
@@ -248,7 +294,7 @@ export function KnowledgeBaseView() {
           <form onSubmit={(e) => void handleSearch(e)} className="row">
             <input
               className="input"
-              placeholder="Search skills, Sherlook AI, FleetPulse RUL, Kafka, OpenShift..."
+              placeholder="Search skills, projects, architecture, cloud platforms, or requirements..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
@@ -283,17 +329,17 @@ export function KnowledgeBaseView() {
         </div>
       </div>
 
-      {/* Seeded & Editable Project Profiles */}
+      {/* Dynamic & Editable Project Knowledge */}
       <div className="card stack-md">
         <div className="card-header" style={{ marginBottom: 0 }}>
           <div className="row">
             <BookOpen size={15} color="var(--accent-emerald)" />
             <h3 className="card-title">
-              Editable Project Knowledge Profiles ({profiles.length}) — Grounded Facts Only
+              Project Knowledge ({profiles.length}) — Extracted from Resume or Added Manually
             </h3>
           </div>
           <button type="button" className="btn btn-sm btn-primary" onClick={openNewProfile}>
-            <Plus size={12} /> New Profile
+            <Plus size={12} /> Add Project
           </button>
         </div>
 
@@ -304,7 +350,9 @@ export function KnowledgeBaseView() {
             style={{ borderColor: 'var(--accent-cyan)', background: 'rgba(9, 14, 25, 0.9)' }}
           >
             <div className="row-between">
-              <strong>{creatingNew ? 'Create Project Profile' : `Edit: ${editingProfile?.name}`}</strong>
+              <strong>
+                {creatingNew ? 'Add Project to Knowledge Base' : `Edit Project: ${editingProfile?.name}`}
+              </strong>
               <button
                 type="button"
                 className="btn btn-sm"
@@ -399,11 +447,42 @@ export function KnowledgeBaseView() {
               />
             </div>
             <button type="submit" className="btn btn-primary" style={{ alignSelf: 'flex-start' }}>
-              Save &amp; Index Profile
+              Save &amp; Index Project
             </button>
           </form>
         )}
 
+        {profiles.length === 0 ? (
+          <div
+            className="card stack-sm"
+            style={{ background: 'rgba(9, 14, 25, 0.55)', padding: 14 }}
+          >
+            <strong>No Projects in Knowledge Base Yet</strong>
+            <div className="muted">
+              Upload your <strong>Resume / CV</strong> above and the AI will automatically identify your
+              projects here, or click <strong>+ Add Project</strong> to enter a project manually as a
+              grounded knowledge source for questions and answer grading.
+            </div>
+            <div className="row" style={{ flexWrap: 'wrap' }}>
+              <button type="button" className="btn btn-sm btn-primary" onClick={openNewProfile}>
+                <Plus size={12} /> Add Project
+              </button>
+              {documents.find((d) => d.doc_category === 'resume') && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={extractingDocId !== null}
+                  onClick={() => {
+                    const resumeDoc = documents.find((d) => d.doc_category === 'resume');
+                    if (resumeDoc) void handleExtractProjects(resumeDoc.id, resumeDoc.title);
+                  }}
+                >
+                  <Sparkles size={12} /> Extract Projects from Uploaded Resume
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
         <div className="grid-2">
           {profiles.map((p) => (
             <div
@@ -422,21 +501,19 @@ export function KnowledgeBaseView() {
                   <button
                     type="button"
                     className="icon-btn"
-                    title="Edit profile"
+                    title="Edit project"
                     onClick={() => openEditor(p)}
                   >
                     <Edit3 size={12} />
                   </button>
-                  {!p.is_seeded && (
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title="Delete profile"
-                      onClick={() => void api.deleteProfile(p.id).then(() => refreshKnowledge())}
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="Delete project"
+                    onClick={() => void api.deleteProfile(p.id).then(() => refreshKnowledge())}
+                  >
+                    <Trash2 size={12} />
+                  </button>
                 </div>
               </div>
               <div style={{ fontSize: 12 }}>{p.business_problem}</div>
@@ -444,13 +521,17 @@ export function KnowledgeBaseView() {
                 <span className="pill pill-emerald">
                   Implemented ({p.implemented_architecture_json.length})
                 </span>{' '}
-                <span className="pill pill-amber">
-                  Proposed ({p.proposed_architecture_json.length})
-                </span>
+                {p.proposed_architecture_json.length > 0 && (
+                  <span className="pill pill-amber">
+                    Proposed ({p.proposed_architecture_json.length})
+                  </span>
+                )}
               </div>
-              <div className="muted" style={{ fontSize: 11 }}>
-                <strong>Implemented:</strong> {p.implemented_architecture_json.slice(0, 3).join(' · ')}
-              </div>
+              {p.implemented_architecture_json.length > 0 && (
+                <div className="muted" style={{ fontSize: 11 }}>
+                  <strong>Implemented:</strong> {p.implemented_architecture_json.slice(0, 3).join(' · ')}
+                </div>
+              )}
               {p.proposed_architecture_json.length > 0 && (
                 <div className="muted" style={{ fontSize: 11, color: '#fcd34d' }}>
                   <strong>Boundary:</strong> {p.proposed_architecture_json[0]}
@@ -459,6 +540,7 @@ export function KnowledgeBaseView() {
             </div>
           ))}
         </div>
+        )}
       </div>
     </div>
   );

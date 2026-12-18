@@ -189,7 +189,7 @@ export function AnswerEnginePanel({
 
       {isStreaming && !displayMarkdown && (
         <div className="muted">
-          Comparing your answer against Resume, JD, and Project Profiles...
+          Comparing your answer against Resume, JD, and Project Knowledge...
         </div>
       )}
 
@@ -208,7 +208,7 @@ export function AnswerEnginePanel({
               onClick={() =>
                 onSpeakText(question.id, answer.structured_json?.ideal_answer || '')
               }
-              title="Listen to recommended Principal-Architect answer in AI voice"
+              title="Listen to recommended ideal answer in AI voice"
             >
               <Volume2 size={12} /> Hear Ideal Answer
             </button>

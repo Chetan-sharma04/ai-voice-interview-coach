@@ -149,9 +149,9 @@ def classify_question_text(text: str) -> tuple[str, str | None, str, float]:
         sub = "rag_retrieval"
     elif any(k in lower for k in ("langgraph", "agent", "mcp", "tool calling", "llm")):
         sub = "agentic_ai"
-    elif any(k in lower for k in ("azure", "aws", "openshift", "kubernetes", "docker")):
+    elif any(k in lower for k in ("azure", "aws", "gcp", "openshift", "kubernetes", "docker")):
         sub = "cloud_mlops"
-    elif any(k in lower for k in ("sherlook", "beetlebot", "fleetpulse", "lastenheft", "ava", "vehicle", "tractor")):
+    elif any(k in lower for k in ("project", "architecture", "production", "deployed", "built")):
         sub = "project_deep_dive"
     return "technical", sub, "answer", 0.84
 

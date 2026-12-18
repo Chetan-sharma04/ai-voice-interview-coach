@@ -7,6 +7,7 @@ import type {
   KnowledgeDocument,
   MockPrepareResponse,
   MockQuestionResponse,
+  ProjectExtractionResponse,
   ProjectProfile,
   QuestionDifficulty,
   QuestionItem,
@@ -185,6 +186,10 @@ export const api = {
     request<KnowledgeDocument>(`/api/knowledge/documents/${id}/reindex`, { method: 'POST' }),
   deleteDocument: (id: string) =>
     request<void>(`/api/knowledge/documents/${id}`, { method: 'DELETE' }),
+  extractProjects: (documentId: string) =>
+    request<ProjectExtractionResponse>(`/api/knowledge/documents/${documentId}/extract-projects`, {
+      method: 'POST',
+    }),
   reindexAll: () =>
     request<{ documents_reindexed: number; profiles_embedded: number }>(
       '/api/knowledge/reindex-all',

@@ -39,5 +39,7 @@ local_data/*
 backend/local_data/
 knowledge/resume/*
 !knowledge/resume/.gitkeep
+knowledge/projects/*
+!knowledge/projects/.gitkeep
 knowledge/job_descriptions/*
 !knowledge/job_descriptions/.gitkeep

@@ -22,7 +22,7 @@ Unlike static flashcard apps, the AI reads your **uploaded Resume**, **Target Jo
 
 1. **Ingest Resume, Job Description & Project Docs:**
    - Upload `.pdf` (`PyMuPDF`), `.docx` (`python-docx`), `.md`, or `.txt` files under **Knowledge Base**—or upload/paste your **Target Job Description** directly on the Dashboard when starting a session.
-   - All chunks and extracted skills (`skills_detected`) are stored in **SQLite + ChromaDB**, paired with 6 editable project knowledge profiles (`Sherlook AI`, `BeetleBot`, `Lastenheft Assistant`, `FleetPulse Nexus`, `AVA Chatbot`, `Vehicle Health Maintenance`).
+   - All chunks and extracted skills (`skills_detected`) are stored in **SQLite + ChromaDB**. Whenever you upload a **Resume** (with OpenAI configured), the AI automatically identifies and populates structured entries under **Project Knowledge**—and you can add, edit, or delete custom projects anytime via **+ Add Project**.
 2. **AI Reads Dossier & Prepares Personalized Question Plan (`/mock/prepare`):**
    - Instead of generic textbook questions, LangGraph samples evenly across your entire **Resume + Target JD + Project/Reference Docs**, highlights `candidate_skills` and `jd_focus_areas`, prepares a sequenced interview deck matching your requested **question count (`1–30`)** and **difficulty mode** (`Default`, `Easy`, `Medium`, or `Difficult` — labeling every question with a `Easy` / `Medium` / `Difficult` badge and exact **Source Basis** from your CV/JD), and **immediately speaks Question 1 aloud**.
 3. **Speak Your Answer (`AVAudioEngine` RAM Buffer -> `gpt-4o-mini-transcribe`):**
@@ -131,8 +131,8 @@ cp backend/.env.example backend/.env
 # Set OPENAI_API_KEY=sk-... in backend/.env (or add it via Settings inside the app)
 ```
 To plug in your own background:
-1. Upload your **Resume** and **Job Descriptions** in the **Knowledge Base** tab (`.pdf`, `.docx`, `.md`, `.txt`) or paste a JD directly on the **Dashboard**.
-2. Edit project profiles in `knowledge/projects/` or directly via **Knowledge Base → Project Profiles** in the UI.
+1. Upload your **Resume** and **Job Descriptions** in the **Knowledge Base** tab (`.pdf`, `.docx`, `.md`, `.txt`) or paste a JD directly on the **Dashboard**—uploaded resumes automatically extract your projects into **Project Knowledge**.
+2. Click **Knowledge Base → + Add Project** to add or refine additional projects manually as grounded RAG knowledge sources.
 
 ### 3. Run in Development or Package as a macOS `.app`
 ```bash

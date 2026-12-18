@@ -1,4 +1,4 @@
-"""Pydantic schemas for knowledge documents, RAG retrieval, and seeded project profiles."""
+"""Pydantic schemas for knowledge documents, RAG retrieval, and dynamic project profiles."""
 
 from __future__ import annotations
 
@@ -23,6 +23,12 @@ class KnowledgeDocumentOut(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class KnowledgeUploadOut(KnowledgeDocumentOut):
+    extracted_projects_count: int = 0
+    extracted_project_names: list[str] = Field(default_factory=list)
+    project_extraction_status: str | None = None
 
 
 class KnowledgeSearchRequest(BaseModel):
@@ -74,3 +80,11 @@ class ProjectProfileOut(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class ProjectExtractionResponse(BaseModel):
+    document_id: str
+    status: str
+    extracted_projects_count: int = 0
+    extracted_project_names: list[str] = Field(default_factory=list)
+    profiles: list[ProjectProfileOut] = Field(default_factory=list)

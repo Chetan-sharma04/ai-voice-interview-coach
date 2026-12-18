@@ -12,6 +12,8 @@ from app.models.entities import KnowledgeDocument, ProjectProfile
 from app.schemas.knowledge import (
     KnowledgeDocumentOut,
     KnowledgeSearchRequest,
+    KnowledgeUploadOut,
+    ProjectExtractionResponse,
     ProjectProfileCreateUpdate,
     ProjectProfileOut,
     RetrievalHit,
@@ -23,13 +25,13 @@ router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".md", ".markdown", ".txt"}
 
 
-@router.post("/upload", response_model=KnowledgeDocumentOut, status_code=status.HTTP_201_CREATED)
+@router.post("/upload", response_model=KnowledgeUploadOut, status_code=status.HTTP_201_CREATED)
 async def upload_document(
     file: UploadFile = File(...),
     doc_category: str = Form("general"),
     title: str | None = Form(None),
     db: Session = Depends(get_db),
-) -> KnowledgeDocument:
+) -> KnowledgeUploadOut:
     filename = file.filename or "document.txt"
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
@@ -45,7 +47,7 @@ async def upload_document(
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
     try:
-        return await services.knowledge.ingest_uploaded_file(
+        doc = await services.knowledge.ingest_uploaded_file(
             db=db,
             filename=filename,
             raw_bytes=raw_bytes,
@@ -54,6 +56,42 @@ async def upload_document(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    extracted_names: list[str] = []
+    extraction_status: str | None = None
+    if doc_category in ("resume", "project"):
+        profiles, extraction_status = await services.knowledge.extract_projects_from_document(
+            db, doc.id
+        )
+        extracted_names = [p.name for p in profiles]
+
+    return KnowledgeUploadOut.model_validate(doc).model_copy(
+        update={
+            "extracted_projects_count": len(extracted_names),
+            "extracted_project_names": extracted_names,
+            "project_extraction_status": extraction_status,
+        }
+    )
+
+
+@router.post("/documents/{document_id}/extract-projects", response_model=ProjectExtractionResponse)
+async def extract_projects_from_document(
+    document_id: str, db: Session = Depends(get_db)
+) -> ProjectExtractionResponse:
+    try:
+        profiles, extraction_status = await services.knowledge.extract_projects_from_document(
+            db, document_id
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    return ProjectExtractionResponse(
+        document_id=document_id,
+        status=extraction_status,
+        extracted_projects_count=len(profiles),
+        extracted_project_names=[p.name for p in profiles],
+        profiles=[ProjectProfileOut.model_validate(p) for p in profiles],
+    )
 
 
 @router.get("/documents", response_model=list[KnowledgeDocumentOut])

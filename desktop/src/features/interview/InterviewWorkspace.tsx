@@ -715,7 +715,7 @@ export function InterviewWorkspace() {
                   Medium, or Difficult) above, then click{' '}
                   <strong>Prepare Plan ({plannedQuestionCount} Qs)</strong> — the AI will analyze
                   your Resume, Job Description, and {documents.length} Document(s) / {profiles.length}{' '}
-                  Profiles and ask Question 1 aloud.
+                  Project(s) and ask Question 1 aloud.
                 </div>
                 <div className="row" style={{ flexWrap: 'wrap' }}>
                   <button

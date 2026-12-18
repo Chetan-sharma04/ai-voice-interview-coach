@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AnswerEnginePanel } from '../features/answers/AnswerEnginePanel';
 import { DashboardView } from '../features/dashboard/DashboardView';
 import { InterviewWorkspace } from '../features/interview/InterviewWorkspace';
+import { KnowledgeBaseView } from '../features/knowledge-base/KnowledgeBaseView';
 import { SettingsView } from '../features/settings/SettingsView';
 import { useCopilotStore } from '../stores/useCopilotStore';
 import type { AnswerSuggestionItem, QuestionItem } from '../types';
@@ -295,5 +296,34 @@ describe('Interview Copilot Desktop Store & UI', () => {
     expect(screen.getByText('Speak Answer')).toBeInTheDocument();
     expect(screen.queryByText(/Capture Screen/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Listen Interviewer/i)).not.toBeInTheDocument();
+  });
+
+  it('renders dynamic Project Knowledge empty state, + Add Project form, and Resume Extract Projects button', () => {
+    useCopilotStore.setState({
+      profiles: [],
+      documents: [
+        {
+          id: 'doc-cv',
+          title: 'My Resume',
+          filename: 'my_resume.pdf',
+          file_type: 'pdf',
+          doc_category: 'resume',
+          content_hash: 'abc123',
+          chunk_count: 5,
+          index_status: 'indexed',
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      ],
+    });
+    render(<KnowledgeBaseView />);
+    expect(screen.getByText(/Project Knowledge \(0\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/No Projects in Knowledge Base Yet/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Extract Projects$/i })).toBeInTheDocument();
+    const addButtons = screen.getAllByRole('button', { name: /Add Project/i });
+    expect(addButtons.length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(addButtons[0]);
+    expect(screen.getByText('Add Project to Knowledge Base')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Save & Index Project/i })).toBeInTheDocument();
   });
 });
